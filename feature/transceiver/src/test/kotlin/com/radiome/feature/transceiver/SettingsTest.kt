@@ -63,8 +63,14 @@ class SettingsTest {
         assertEquals(RadioSettings(), repo.load())
 
         val saved = repo.update {
-            it.copy(leadInMs = 950, parityPercent = 40, defaultProfile = ModemProfile.ROBUST, imageMaxEdge = MaxEdge.PX_128, autoNack = false)
+            it.copy(
+                leadInMs = 950, parityPercent = 40, defaultProfile = ModemProfile.ROBUST, imageMaxEdge = MaxEdge.PX_128, autoNack = false,
+                callsign = "ek1a/p", quickMessages = listOf("Copy", " ", "At the hut"), imageProgressive = false,
+                showWaterfall = false, largeText = true, haptics = false,
+            )
         }
+        assertEquals("EK1A/P", saved.callsign)
+        assertEquals(listOf("Copy", "At the hut"), saved.quickMessages)
         assertEquals(950, saved.leadInMs)
         val loaded = repo.load()
         assertEquals(saved, loaded)
@@ -75,5 +81,18 @@ class SettingsTest {
         assertNull(repo.update { it.copy(parityPercent = null) }.parityPercent)
         assertNull(repo.load().parityPercent)
         scope.cancel()
+    }
+
+    @Test
+    fun callsignAndAddresseeMakeTheStationFrame() {
+        // To everyone: a broadcast (merged corrections), unless group mode is off.
+        assertTrue(RadioSettings().transferOptions().station!!.broadcast)
+        assertNull(RadioSettings(groupMode = false).transferOptions().station)
+        assertFalse(RadioSettings(callsign = "EK1A").transferOptions(to = "EK2B").station!!.broadcast)
+        val o = RadioSettings(callsign = "ek1a").transferOptions(ModemProfile.FAST, to = "ek2b")
+        assertEquals("EK1A", o.station!!.source)
+        assertEquals("EK2B", o.station!!.destination)
+        assertNull(RadioSettings(callsign = "EK1A").transferOptions(to = " ").station!!.destination)
+        assertTrue(RadioSettings().imagePreset().progressive)
     }
 }

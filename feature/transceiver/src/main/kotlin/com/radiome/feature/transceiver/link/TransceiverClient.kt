@@ -3,16 +3,27 @@ package com.radiome.feature.transceiver.link
 import com.radiome.core.audio.RouteMode
 import com.radiome.core.audio.RoutePreference
 import com.radiome.core.dsp.modem.DemodTelemetry
+import com.radiome.core.protocol.crypto.GroupKey
 import com.radiome.core.protocol.link.LinkEvent
 import com.radiome.core.protocol.link.LinkState
 import com.radiome.core.protocol.link.TransferTelemetry
 import com.radiome.core.protocol.payload.Payload
 import com.radiome.core.protocol.session.TransferOptions
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Where audio goes right now, for the status bar. */
-data class RouteInfo(val mode: RouteMode, val input: String, val output: String)
+/**
+ * Where audio goes right now, for the status bar. [cableMissing]: cable was chosen but none is plugged in.
+ * [pttMissing]: PTT is set to USB serial but no adapter is open, so the radio will not be keyed.
+ */
+data class RouteInfo(
+    val mode: RouteMode,
+    val input: String,
+    val output: String,
+    val cableMissing: Boolean = false,
+    val pttMissing: Boolean = false,
+)
 
 /** What the UI needs from the radio. Implemented over [com.radiome.core.audio.TransceiverService]; faked in tests. */
 interface TransceiverClient {
@@ -25,6 +36,10 @@ interface TransceiverClient {
     val route: StateFlow<RouteInfo?>
     /** Why turning the radio on failed, ready to show. */
     val errors: Flow<String>
+    /** Input spectrum rows for the waterfall; computed only while someone collects this. */
+    val waterfall: Flow<FloatArray> get() = emptyFlow()
+    /** USB serial adapter keying PTT, or null. */
+    val pttDevice: StateFlow<String?>
 
     /** Starts the foreground service. Call while the UI is visible and RECORD_AUDIO is granted. */
     fun startListening()
@@ -37,6 +52,17 @@ interface TransceiverClient {
 
     /** Settings that apply without restarting the link. */
     fun applyLive(route: RoutePreference, outputGain: Float)
+    /** Callsign for the STATION frame on everything the running link sends. */
+    fun setCallsign(callsign: String)
+
+    /** Group key for end-to-end encryption on the running link (null removes it). */
+    fun setGroupKey(key: GroupKey?)
+
+    /** Location access was just granted; the running service takes on the location foreground type. */
+    fun onLocationGranted() {}
+
+    /** Start a two-station link test (see [com.radiome.core.protocol.link.LinkTest]). Null when the radio is off. */
+    suspend fun startLinkTest(to: String?): Int?
     /** Restart the link so lead-in and ARQ settings take effect. No-op when the radio is off. */
     fun restartLink()
 

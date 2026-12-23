@@ -7,17 +7,24 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import com.radiome.core.dsp.modem.MfskModemEngine
 import com.radiome.core.dsp.modem.ModemConfig
 import com.radiome.core.protocol.arq.ArqConfig
+import com.radiome.core.protocol.crypto.GroupKey
 import com.radiome.core.protocol.link.InMemorySessionStore
 import com.radiome.core.protocol.link.LinkController
 import com.radiome.core.protocol.link.LinkEvent
@@ -61,6 +68,10 @@ class TransceiverService : Service() {
         /** Activity to open when the notification is tapped. */
         val launchIntent: Intent?
         val routePreference: RoutePreference get() = RoutePreference.AUTO
+        /** Station callsign sent at the start of every burst; blank for none. */
+        val callsign: String get() = ""
+        /** Raw 32-byte group key for end-to-end encryption, or null for none. */
+        val groupKey: ByteArray? get() = null
 
         /**
          * Runs on the link thread right after the controller is created, before the UI can reach it. Coroutines
@@ -87,6 +98,7 @@ class TransceiverService : Service() {
 
     // Main-thread state.
     private var linkScope: CoroutineScope? = null
+    @Volatile private var lastStatus = "Listening"
     private var dependencies: Dependencies? = null
     private var engine: AndroidAudioEngine? = null
     private var routeMonitor: AudioRouteMonitor? = null
@@ -117,7 +129,7 @@ class TransceiverService : Service() {
         )
         nm.createNotificationChannel(
             NotificationChannel(MESSAGE_CHANNEL_ID, "Received messages", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Alerts you to texts and images received while RadioMe is in the background"
+                description = "Alerts you to messages received while RadioMe is in the background"
             },
         )
     }
@@ -138,6 +150,91 @@ class TransceiverService : Service() {
         startLink()
         // Not sticky: Android 14+ refuses to restart a microphone service from the background.
         return START_NOT_STICKY
+    }
+
+    private var serialPtt: UsbSerialPtt? = null
+    private val _pttDevice = MutableStateFlow<String?>(null)
+    /** USB serial adapter keying PTT, or null (none needed, none found, or access not granted yet). */
+    val pttDevice: StateFlow<String?> = _pttDevice.asStateFlow()
+
+    private val _pttMissing = MutableStateFlow(false)
+    /**
+     * The running link keys PTT over USB serial but no adapter is open: bursts still play, yet the radio is not
+     * keyed, so nothing goes on the air unless its VOX happens to be on.
+     */
+    val pttMissing: StateFlow<Boolean> = _pttMissing.asStateFlow()
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    // Only our adapter going away closes the keyer; another USB device (the audio side of a cable,
+                    // a hub port) leaves it alone. Either way look again, in case a second adapter is attached.
+                    val gone = usbDevice(intent)
+                    val keyer = serialPtt ?: return
+                    if (gone == null || keyer.isUsing(gone)) keyer.close()
+                    refreshPtt(askPermission = false)
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    // A newly plugged adapter: ask again even if access to an earlier one was refused. Wait a moment
+                    // first: when the user ticked "always open RadioMe", Android grants access just after this
+                    // broadcast, and asking before that would pop a needless dialog.
+                    usbAccessDenied = false
+                    mainHandler.removeCallbacks(attachRefresh)
+                    mainHandler.postDelayed(attachRefresh, ATTACH_SETTLE_MS)
+                }
+                UsbSerialPtt.ACTION_PERMISSION -> {
+                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                        refreshPtt()
+                    } else {
+                        // Refused: stay on the VOX fallback and do not pop the dialog again until the next plug-in.
+                        usbAccessDenied = true
+                    }
+                }
+            }
+        }
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val attachRefresh = Runnable { refreshPtt() }
+    private var usbReceiverRegistered = false
+    private var usbAccessDenied = false
+
+    /** Look for the PTT adapter again (after plugging it in, or once access was granted). */
+    fun refreshPtt(askPermission: Boolean = true) {
+        val keyer = serialPtt ?: return
+        keyer.refresh(askPermission = askPermission && !usbAccessDenied)
+        _pttDevice.value = keyer.deviceName
+        _pttMissing.value = !keyer.ready
+    }
+
+    private fun usbDevice(intent: Intent): UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+    } else {
+        @Suppress("DEPRECATION")
+        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+    }
+
+    private fun registerUsbReceiver() {
+        if (usbReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(UsbSerialPtt.ACTION_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(usbReceiver, filter)
+        }
+        usbReceiverRegistered = true
+    }
+
+    private fun unregisterUsbReceiver() {
+        mainHandler.removeCallbacks(attachRefresh)
+        if (!usbReceiverRegistered) return
+        runCatching { unregisterReceiver(usbReceiver) }
+        usbReceiverRegistered = false
     }
 
     /** Run [block] on the link thread. Returns null when the radio is off. */
@@ -161,25 +258,58 @@ class TransceiverService : Service() {
         engine?.outputGain = gain
     }
 
+    /** New callsign for the running link (the next start reads it from the dependencies). */
+    fun setCallsign(callsign: String) {
+        scope.launch { _link.value?.callsign = callsign }
+    }
+
+    /**
+     * Location was just granted while the radio runs: enter the foreground again with the location type, so position
+     * beacons keep getting fixes with the screen off. Call from the visible UI (main thread).
+     */
+    fun refreshForegroundTypes() {
+        if (linkScope == null) return
+        startInForeground(notification(lastStatus))
+    }
+
+    fun setGroupKey(raw: ByteArray?) {
+        scope.launch { _link.value?.groupKey = raw?.let(::GroupKey) }
+    }
+
     private fun startLink() {
         if (linkScope != null) return
         val deps = (application as? DependenciesProvider)?.transceiverDependencies() ?: DefaultDependencies
         val ls = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
         val audio = AndroidAudioEngine(this, deps.audioConfig)
-        val opened = runCatching { audio.startCapture() }
-        if (opened.isFailure) {
-            Log.w(TAG, "could not open the microphone", opened.exceptionOrNull())
-            audio.close()
-            _errors.tryEmit("Could not open the microphone. Another app may be using it.")
-            shutDown()
-            return
-        }
         val monitor = AudioRouteMonitor(this)
         monitor.preference = deps.routePreference
         monitor.start()
         audio.preferredInput = monitor.route.value.input
         audio.preferredOutput = monitor.route.value.output
-        val controller = LinkController(audio, ls, deps.arqConfig, MfskModemEngine(deps.modemConfig), deps.sessionStore)
+        val opened = runCatching { audio.startCapture() }
+        if (opened.isFailure) {
+            Log.w(TAG, "could not open the microphone", opened.exceptionOrNull())
+            monitor.stop()
+            audio.close()
+            _errors.tryEmit("Could not open the microphone. Another app may be using it.")
+            shutDown()
+            return
+        }
+        when (deps.audioConfig.pttMode) {
+            PttMode.SERIAL_RTS, PttMode.SERIAL_DTR -> {
+                val keyer = UsbSerialPtt(this, useRts = deps.audioConfig.pttMode == PttMode.SERIAL_RTS)
+                audio.ptt = keyer
+                serialPtt = keyer
+                registerUsbReceiver()
+                usbAccessDenied = false // starting the radio is an explicit retry
+                refreshPtt()
+            }
+            else -> Unit
+        }
+        val controller = LinkController(
+            audio, ls, deps.arqConfig, MfskModemEngine(deps.modemConfig), deps.sessionStore, callsign = deps.callsign,
+        )
+        controller.groupKey = deps.groupKey?.let(::GroupKey)
 
         linkScope = ls
         dependencies = deps
@@ -195,7 +325,11 @@ class TransceiverService : Service() {
         // queue behind the block above.
         _link.value = controller
         ls.launch {
-            controller.events.collect { if (it is LinkEvent.MessageReceived && !isAppVisible()) notifyMessage(it) }
+            controller.events.collect {
+                // Position beacons repeat every few minutes, and another group's look like any unreadable message.
+                val alert = it is LinkEvent.MessageReceived && it.unreadable == null && it.payload.type != ContentType.POSITION
+                if (alert && !isAppVisible()) notifyMessage(it as LinkEvent.MessageReceived)
+            }
         }
         // On the main thread like stopLink(), so no status can be posted after the notification was removed.
         ls.launch(Dispatchers.Main) {
@@ -205,6 +339,7 @@ class TransceiverService : Service() {
                     LinkState.RECEIVING -> "Receiving"
                     LinkState.TRANSMITTING -> "Transmitting"
                 }
+                lastStatus = text
                 getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
             }
         }
@@ -226,8 +361,12 @@ class TransceiverService : Service() {
         linkScope = null
         routeMonitor?.stop()
         routeMonitor = null
-        engine?.close()
+        engine?.close() // also releases the PTT keyer
         engine = null
+        serialPtt = null
+        _pttDevice.value = null
+        _pttMissing.value = false
+        unregisterUsbReceiver()
         if (controller != null) dependencies?.onLinkStopped(controller)
         dependencies = null
     }
@@ -248,12 +387,13 @@ class TransceiverService : Service() {
     private fun notifyMessage(e: LinkEvent.MessageReceived) {
         val text = when (e.payload.type) {
             ContentType.TEXT -> e.payload.asText().take(MESSAGE_PREVIEW_CHARS)
-            ContentType.IMAGE_WEBP -> "Image received"
-            ContentType.BINARY -> "File received"
+            ContentType.IMAGE_WEBP, ContentType.IMAGE_PROGRESSIVE -> "Image received"
+            ContentType.VOICE -> "Voice note received"
+            else -> "File received"
         }
         val n = Notification.Builder(this, MESSAGE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("Radio message")
+            .setContentTitle(e.from?.let { "Message from $it" } ?: "Radio message")
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_MESSAGE)
@@ -279,6 +419,8 @@ class TransceiverService : Service() {
             .setContentText(status)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            // Status and the Stop button on the lock screen too; nothing private is shown.
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
         openAppIntent()?.let(builder::setContentIntent)
         return builder.build()
@@ -286,11 +428,14 @@ class TransceiverService : Service() {
 
     private fun startInForeground(n: Notification): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                n,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            // With location granted, position beacons keep working with the screen off.
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            ) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+            startForeground(NOTIFICATION_ID, n, types)
         } else {
             startForeground(NOTIFICATION_ID, n)
         }
@@ -319,6 +464,7 @@ class TransceiverService : Service() {
         private const val TAG = "TransceiverService"
         private const val MESSAGE_TAG = "message"
         private const val MESSAGE_PREVIEW_CHARS = 500
+        private const val ATTACH_SETTLE_MS = 600L
         const val CHANNEL_ID = "radiome.transceiver"
         const val MESSAGE_CHANNEL_ID = "radiome.messages"
         const val NOTIFICATION_ID = 0x5A

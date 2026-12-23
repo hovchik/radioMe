@@ -8,6 +8,7 @@ import android.os.IBinder
 import com.radiome.core.audio.RoutePreference
 import com.radiome.core.audio.TransceiverService
 import com.radiome.core.dsp.modem.DemodTelemetry
+import com.radiome.core.protocol.crypto.GroupKey
 import com.radiome.core.protocol.link.LinkController
 import com.radiome.core.protocol.link.LinkEvent
 import com.radiome.core.protocol.link.LinkState
@@ -20,9 +21,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -67,9 +71,22 @@ class ServiceTransceiverClient(
     override val transfers: StateFlow<Map<Int, TransferTelemetry>> = fromLink(emptyMap()) { it.transfers }
     override val events: Flow<LinkEvent> = link.flatMapLatest { it?.events ?: emptyFlow() }
     override val errors: Flow<String> = service.flatMapLatest { it?.errors ?: emptyFlow() }
+    override val waterfall: Flow<FloatArray> = link.flatMapLatest { l ->
+        if (l == null) emptyFlow() else flow {
+            l.waterfallEnabled = true
+            try {
+                emitAll(l.waterfall)
+            } finally {
+                l.waterfallEnabled = false
+            }
+        }
+    }
+    override val pttDevice: StateFlow<String?> = service
+        .flatMapLatest { it?.pttDevice ?: flowOf(null) }
+        .stateIn(scope, SharingStarted.Eagerly, null)
     override val route: StateFlow<RouteInfo?> = service
-        .flatMapLatest { it?.route ?: flowOf(null) }
-        .map { r -> r?.let { RouteInfo(it.mode, it.inputName, it.outputName) } }
+        .flatMapLatest { s -> s?.route?.combine(s.pttMissing, ::Pair) ?: flowOf(null) }
+        .map { p -> p?.first?.let { RouteInfo(it.mode, it.inputName, it.outputName, it.cableMissing, p.second) } }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     override fun startListening() = TransceiverService.start(appContext)
@@ -94,6 +111,20 @@ class ServiceTransceiverClient(
             it.setOutputGain(outputGain)
         }
     }
+
+    override fun setCallsign(callsign: String) {
+        service.value?.setCallsign(callsign)
+    }
+
+    override fun onLocationGranted() {
+        service.value?.refreshForegroundTypes()
+    }
+
+    override fun setGroupKey(key: GroupKey?) {
+        service.value?.setGroupKey(key?.encoded())
+    }
+
+    override suspend fun startLinkTest(to: String?): Int? = service.value?.onLink { it.startLinkTest(to) }
 
     override fun restartLink() {
         service.value?.restartLink()

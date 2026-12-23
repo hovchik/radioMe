@@ -77,6 +77,18 @@ class SettingsRepository(
             imageMaxEdge = enumOr(this[IMAGE_EDGE], d.imageMaxEdge),
             imageQuality = this[IMAGE_QUALITY] ?: d.imageQuality,
             imageGrayscale = this[IMAGE_GRAY] ?: d.imageGrayscale,
+            imageProgressive = this[IMAGE_PROGRESSIVE] ?: d.imageProgressive,
+            callsign = this[CALLSIGN] ?: d.callsign,
+            quickMessages = this[QUICK]?.split(QUICK_SEPARATOR) ?: d.quickMessages,
+            encryptMessages = this[ENCRYPT] ?: d.encryptMessages,
+            beaconIntervalMin = this[BEACON_MIN] ?: d.beaconIntervalMin,
+            beaconProfile = enumOr(this[BEACON_PROFILE], d.beaconProfile),
+            adaptiveSpeed = this[ADAPTIVE] ?: d.adaptiveSpeed,
+            groupMode = this[GROUP_MODE] ?: d.groupMode,
+            showWaterfall = this[WATERFALL] ?: d.showWaterfall,
+            largeText = this[LARGE_TEXT] ?: d.largeText,
+            haptics = this[HAPTICS] ?: d.haptics,
+            pttMode = enumOr(this[PTT], d.pttMode),
         ).sanitized()
     }
 
@@ -96,6 +108,18 @@ class SettingsRepository(
         this[IMAGE_EDGE] = s.imageMaxEdge.name
         this[IMAGE_QUALITY] = s.imageQuality
         this[IMAGE_GRAY] = s.imageGrayscale
+        this[IMAGE_PROGRESSIVE] = s.imageProgressive
+        this[CALLSIGN] = s.callsign
+        this[QUICK] = s.quickMessages.joinToString(QUICK_SEPARATOR)
+        this[ENCRYPT] = s.encryptMessages
+        this[BEACON_MIN] = s.beaconIntervalMin
+        this[BEACON_PROFILE] = s.beaconProfile.name
+        this[ADAPTIVE] = s.adaptiveSpeed
+        this[GROUP_MODE] = s.groupMode
+        this[WATERFALL] = s.showWaterfall
+        this[LARGE_TEXT] = s.largeText
+        this[HAPTICS] = s.haptics
+        this[PTT] = s.pttMode.name
     }
 
     private companion object {
@@ -113,6 +137,19 @@ class SettingsRepository(
         val IMAGE_EDGE = stringPreferencesKey("image_max_edge")
         val IMAGE_QUALITY = intPreferencesKey("image_quality")
         val IMAGE_GRAY = booleanPreferencesKey("image_grayscale")
+        val IMAGE_PROGRESSIVE = booleanPreferencesKey("image_progressive")
+        val CALLSIGN = stringPreferencesKey("callsign")
+        val QUICK = stringPreferencesKey("quick_messages")
+        val ENCRYPT = booleanPreferencesKey("encrypt_messages")
+        val BEACON_MIN = intPreferencesKey("beacon_interval_min")
+        val BEACON_PROFILE = stringPreferencesKey("beacon_profile")
+        val ADAPTIVE = booleanPreferencesKey("adaptive_speed")
+        val GROUP_MODE = booleanPreferencesKey("group_mode")
+        val WATERFALL = booleanPreferencesKey("show_waterfall")
+        val LARGE_TEXT = booleanPreferencesKey("large_text")
+        val HAPTICS = booleanPreferencesKey("haptics")
+        val PTT = stringPreferencesKey("ptt_mode")
+        const val QUICK_SEPARATOR = "\n"
 
         inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
             name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default

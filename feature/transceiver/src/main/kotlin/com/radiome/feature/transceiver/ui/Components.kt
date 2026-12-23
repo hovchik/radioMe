@@ -1,5 +1,6 @@
 package com.radiome.feature.transceiver.ui
 
+import com.radiome.feature.transceiver.i18n.tr
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -11,11 +12,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import com.radiome.feature.transceiver.settings.Health
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +49,12 @@ import com.radiome.feature.transceiver.InputLevel
 import com.radiome.feature.transceiver.Presenters
 import com.radiome.feature.transceiver.TransferCard
 import com.radiome.feature.transceiver.image.decodeImage
+import com.radiome.feature.transceiver.image.decodePartialImage
+import com.radiome.core.protocol.image.ImagePreview
+import com.radiome.core.protocol.image.ProgressiveImage
+import com.radiome.core.protocol.payload.ContentType
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 
 /** Horizontal input level bar over -60..0 dBFS, with the "good" range shaded. */
 @Composable
@@ -55,7 +67,7 @@ fun LevelMeter(dbfs: Double, level: InputLevel, modifier: Modifier = Modifier) {
         InputLevel.GOOD -> RadioColors.ok
         InputLevel.HOT -> RadioColors.missing
     }
-    val label = if (dbfs.isInfinite() || dbfs.isNaN()) "no signal" else "%.0f dBFS".format(dbfs)
+    val label = if (dbfs.isInfinite() || dbfs.isNaN()) tr("no signal") else "%.0f dBFS".format(dbfs)
     Canvas(
         modifier
             .fillMaxWidth()
@@ -117,47 +129,77 @@ fun TransferCardView(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    ElevatedCard(modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val arrow = if (card.direction == Direction.OUTGOING) "Sending" else "Receiving"
-                Text(
-                    "$arrow ${card.name.ifBlank { card.sessionLabel }}",
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                AssistChip(onClick = {}, label = { Text(phaseLabel(card.phase)) })
+                val outgoing = card.direction == Direction.OUTGOING
+                IconBadge(if (outgoing) Icons.AutoMirrored.Filled.Send else Icons.Filled.Email)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        card.name.ifBlank { card.sessionLabel },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val who = when {
+                        !outgoing -> card.peer?.let { tr("From %s", it) } ?: tr("Receiving")
+                        else -> card.peer?.let { tr("To %s", it) } ?: tr("To all stations")
+                    }
+                    Text(who, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                Spacer(Modifier.width(8.dp))
+                StatusPill(phaseLabel(card.phase), phaseHealth(card.phase))
             }
-            LinearProgressIndicator(progress = { card.progress }, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LinearProgressIndicator(progress = { card.progress }, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(12.dp))
+                Text("${(card.progress * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+            }
+            card.preview?.let { ProgressivePreview(it, Modifier.size(160.dp)) }
             ChunkGrid(card.chunkStates)
             // Fixed set of single-line rows: numbers change while chunks arrive, the card's height does not.
             val snr = if (card.snrDb.isNaN()) "-" else "%.1f dB".format(card.snrDb)
-            StatLine("${card.receivedChunks}/${card.totalChunks} chunks · loss %.1f%% · SNR $snr".format(card.lossPercent))
+            MetricRow(
+                listOf(
+                    tr("Chunks") to "${card.receivedChunks}/${card.totalChunks}",
+                    tr("Loss") to "%.1f%%".format(card.lossPercent),
+                    "SNR" to snr,
+                ),
+            )
             StatLine("FEC fixed ${card.fecCorrectedBytes} B in ${card.fecRepairedChunks} chunks · repair rounds ${card.repairRounds}")
-            val missing = if (card.missing.isEmpty()) "Missing: none" else
+            val missing = if (card.missing.isEmpty()) tr("Missing: none") else
                 "Missing ${card.missing.size}: " + card.missing.take(12).joinToString(", ") + if (card.missing.size > 12) " ..." else ""
             StatLine(missing, if (card.missing.isEmpty()) null else RadioColors.missing)
+            if (card.ackedBy.isNotEmpty()) StatLine("Confirmed by " + card.ackedBy.joinToString(", "), RadioColors.ok)
             // Keeps its height when the buttons come and go.
             Row(Modifier.heightIn(min = 40.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (card.canRequestCorrections) {
-                    OutlinedButton(onClick = onRequestCorrections) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                    FilledTonalButton(onClick = onRequestCorrections) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Send correction request")
+                        Text(tr("Send correction request"))
                     }
                 }
                 if (card.canCancel) {
                     TextButton(onClick = onCancel) {
-                        Icon(Icons.Filled.Close, contentDescription = null)
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Cancel")
+                        Text(tr("Cancel"))
                     }
                 }
             }
         }
     }
+}
+
+/** Status colour for a transfer phase. */
+fun phaseHealth(phase: String): Health = when (phase) {
+    "COMPLETE" -> Health.OK
+    "AWAITING_REPAIR", "AWAITING_RESPONSE" -> Health.ATTENTION
+    "CORRUPT", "FAILED" -> Health.PROBLEM
+    "CANCELLED" -> Health.IDLE
+    else -> Health.OK
 }
 
 @Composable
@@ -172,14 +214,14 @@ private fun StatLine(text: String, color: Color? = null) {
 }
 
 fun phaseLabel(phase: String): String = when (phase) {
-    "RECEIVING" -> "Receiving"
-    "AWAITING_REPAIR" -> "Incomplete"
-    "COMPLETE" -> "Complete"
-    "CORRUPT" -> "Corrupt"
-    "TRANSMITTING" -> "On air"
-    "AWAITING_RESPONSE" -> "Waiting for reply"
-    "FAILED" -> "Failed"
-    "CANCELLED" -> "Cancelled"
+    "RECEIVING" -> tr("Receiving")
+    "AWAITING_REPAIR" -> tr("Incomplete")
+    "COMPLETE" -> tr("Complete")
+    "CORRUPT" -> tr("Corrupt")
+    "TRANSMITTING" -> tr("On air")
+    "AWAITING_RESPONSE" -> tr("Waiting for reply")
+    "FAILED" -> tr("Failed")
+    "CANCELLED" -> tr("Cancelled")
     else -> phase.lowercase().replaceFirstChar { it.uppercase() }
 }
 
@@ -188,7 +230,7 @@ fun phaseLabel(phase: String): String = when (phase) {
 fun PayloadImage(bytes: ByteArray, description: String, modifier: Modifier = Modifier) {
     val bitmap = remember(bytes) { decodeImage(bytes)?.asImageBitmap() }
     if (bitmap == null) {
-        Text("Image could not be decoded", color = RadioColors.missing, modifier = modifier)
+        Text(tr("Image could not be decoded"), color = RadioColors.missing, modifier = modifier)
         return
     }
     Image(
@@ -199,4 +241,27 @@ fun PayloadImage(bytes: ByteArray, description: String, modifier: Modifier = Mod
         modifier = modifier,
     )
 }
+
+/**
+ * A progressive image on its way: the small level scaled up (smooth, so it reads as a blurry preview) with the
+ * rows of the full picture that have arrived drawn over it.
+ */
+@Composable
+fun ProgressivePreview(preview: ImagePreview, modifier: Modifier = Modifier) {
+    val base = remember(preview.complete) { preview.complete?.let { decodeImage(it)?.asImageBitmap() } }
+    val top = remember(preview.partial?.size) { preview.partial?.let { decodePartialImage(it)?.asImageBitmap() } }
+    Box(modifier.semantics { contentDescription = tr("Image arriving, preview") }) {
+        val fill = Modifier.matchParentSize()
+        base?.let {
+            Image(it, null, fill, contentScale = ContentScale.Fit, filterQuality = if (preview.isFinal) FilterQuality.None else FilterQuality.High)
+        }
+        top?.let { Image(it, null, fill, contentScale = ContentScale.Fit, filterQuality = FilterQuality.None) }
+    }
+}
+
+/** Bytes to display for a stored image payload: a progressive one shows its sharpest level. */
+fun displayImageBytes(type: ContentType?, bytes: ByteArray): ByteArray =
+    if (type == ContentType.IMAGE_PROGRESSIVE) ProgressiveImage.finalImage(bytes) ?: bytes else bytes
+
+val RoundedSmall = RoundedCornerShape(8.dp)
 

@@ -35,6 +35,15 @@ data class AudioEngineConfig(
     val muteTailMs: Int = 150,
     /** Digital gain applied to transmitted samples. */
     val outputGain: Float = 1f,
+    /** How the radio is keyed; [PttMode.VOX_TONE] switches playback to stereo. */
+    val pttMode: PttMode = PttMode.VOX,
+    /** With a keyed PTT: time between keying and the first sample, for the radio to switch to transmit. */
+    val pttLeadMs: Int = 150,
+    /**
+     * With a keyed PTT: hold after the last sample has left AudioTrack, so the end of the burst is not cut. USB audio
+     * interfaces buffer 50-100 ms more after that point, so this has to cover their output latency too.
+     */
+    val pttTailMs: Int = 150,
 )
 
 /**
@@ -66,14 +75,18 @@ class AndroidAudioEngine(
     @Volatile var preferredInput: AudioDeviceInfo? = null
         set(value) {
             field = value
-            record?.preferredDevice = value
+            runCatching { record?.preferredDevice = value }
         }
 
     @Volatile var preferredOutput: AudioDeviceInfo? = null
         set(value) {
             field = value
-            track?.preferredDevice = value
+            runCatching { track?.preferredDevice = value }
         }
+
+    /** Times capture was reopened after the input device went away (cable unplugged), for diagnostics. */
+    @Volatile var captureRestarts: Int = 0
+        private set
 
     /** Audio source actually in use, for diagnostics. */
     val usesUnprocessedSource: Boolean =
@@ -95,6 +108,12 @@ class AndroidAudioEngine(
     }
     private val txDispatcher = txExecutor.asCoroutineDispatcher()
     private val writeBuffer = ShortArray(4800)
+    private val stereo = config.pttMode == PttMode.VOX_TONE
+    private val stereoBuffer = ShortArray(2 * 2400)
+    private var tonePhase = 0.0
+
+    /** Keys the radio around each transmission (serial RTS/DTR); null for VOX. */
+    @Volatile var ptt: PttKeyer? = null
 
     override val input: Flow<FloatArray> = flow {
         for (block in filled) {
@@ -106,13 +125,14 @@ class AndroidAudioEngine(
         }
     }
 
-    /** Starts capture. The caller must hold RECORD_AUDIO. Throws if the microphone cannot be opened. */
+    /** Starts capture. The caller must hold RECORD_AUDIO. */
     @Synchronized
     fun startCapture() {
         if (capturing) return
-        record = openRecord()
+        val rec = openRecord() // throws here, on the caller's thread, if the microphone can't be opened at all
+        record = rec
         capturing = true
-        captureThread = Thread(::captureLoop, "radiome-rx").apply { start() }
+        captureThread = Thread({ captureLoop(rec) }, "radiome-rx").apply { start() }
     }
 
     @SuppressLint("MissingPermission")
@@ -146,59 +166,71 @@ class AndroidAudioEngine(
     @Synchronized
     fun stopCapture() {
         capturing = false
-        // Unblocks a pending read. The capture thread owns the recorder and releases it.
-        record?.runCatching { stop() }
-        captureThread?.run {
-            interrupt()
-            join(500)
-        }
+        // Unblocks a pending read; the capture thread releases the record on its way out.
+        runCatching { record?.stop() }
+        captureThread?.join(1_000)
         captureThread = null
-    }
-
-    /** Reopens the microphone after a read error (device unplugged, audio server restarted). Null: try again. */
-    private fun reopenRecord(): AudioRecord? = try {
-        Thread.sleep(REOPEN_DELAY_MS)
-        openRecord().also { record = it }
-    } catch (_: InterruptedException) {
-        null
-    } catch (_: RuntimeException) {
-        null
-    }
-
-    private fun closeRecord() {
-        record?.release()
         record = null
     }
 
-    private fun captureLoop() {
+    private fun captureLoop(first: AudioRecord) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        var rec: AudioRecord? = first
         val n = config.blockSamples
         val pcm = ShortArray(n)
-        while (capturing) {
-            val rec = record ?: reopenRecord() ?: continue
-            var read = 0
-            while (read < n && capturing) {
-                val r = rec.read(pcm, read, n - read, AudioRecord.READ_BLOCKING)
-                if (r < 0) {
-                    closeRecord()
-                    break
+        try {
+            while (capturing) {
+                val r0 = rec ?: reopenRecord() ?: continue
+                rec = r0
+                var read = 0
+                var failed = false
+                while (read < n && capturing) {
+                    val r = r0.read(pcm, read, n - read, AudioRecord.READ_BLOCKING)
+                    if (r < 0) {
+                        failed = true
+                        break
+                    }
+                    read += r
                 }
-                read += r
+                if (failed) {
+                    // The input device went away (USB cable unplugged, ERROR_DEAD_OBJECT): reading again would fail
+                    // at once and spin. Drop this AudioRecord and open a new one on the current route.
+                    releaseQuietly(r0)
+                    rec = null
+                    continue
+                }
+                if (read < n) continue
+                if (guard.shouldDrop(n)) continue
+                val block = pool.poll()
+                if (block == null) {
+                    droppedBlocks++
+                    continue
+                }
+                Pcm.pcm16ToFloat(pcm, n, block)
+                if (!filled.trySend(block).isSuccess) {
+                    pool.offer(block)
+                    droppedBlocks++
+                }
             }
-            if (read < n) continue
-            if (guard.shouldDrop(n)) continue
-            val block = pool.poll()
-            if (block == null) {
-                droppedBlocks++
-                continue
-            }
-            Pcm.pcm16ToFloat(pcm, n, block)
-            if (!filled.trySend(block).isSuccess) {
-                pool.offer(block)
-                droppedBlocks++
-            }
+        } finally {
+            rec?.let(::releaseQuietly)
         }
-        closeRecord()
+    }
+
+    /** Opens a fresh AudioRecord after a failure, waiting a little first; null (and try again) while that fails. */
+    private fun reopenRecord(): AudioRecord? {
+        runCatching { Thread.sleep(REOPEN_DELAY_MS) }
+        if (!capturing) return null
+        return runCatching { openRecord() }.getOrNull()?.also {
+            captureRestarts++
+            record = it
+            if (!capturing) runCatching { it.stop() }
+        }
+    }
+
+    private fun releaseQuietly(r: AudioRecord) {
+        runCatching { r.stop() }
+        runCatching { r.release() }
     }
 
     /** Device the last transmission actually played through ("Speaker", "USB audio"...), for the status line. */
@@ -221,23 +253,37 @@ class AndroidAudioEngine(
         val t = ensureTrack()
         guard.beginTransmit()
         audioManager.requestAudioFocus(focusRequest)
+        val keyer = ptt?.takeIf { it.ready }
         try {
+            if (keyer != null) {
+                keyer.key(true)
+                Thread.sleep(config.pttLeadMs.toLong())
+            }
             val start = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
             t.play()
             var pos = 0
             while (pos < samples.size) {
                 ensureActive()
-                val n = minOf(writeBuffer.size, samples.size - pos)
-                Pcm.floatToPcm16(samples, pos, writeBuffer, n, outputGain)
+                val buf: ShortArray
+                val n: Int
+                val shorts: Int
+                if (stereo) {
+                    n = minOf(stereoBuffer.size / 2, samples.size - pos)
+                    tonePhase = Pcm.floatToPcm16StereoWithTone(
+                        samples, pos, stereoBuffer, n, outputGain, VOX_TONE_HZ, VOX_TONE_LEVEL, sampleRate, tonePhase,
+                    )
+                    buf = stereoBuffer
+                    shorts = 2 * n
+                } else {
+                    n = minOf(writeBuffer.size, samples.size - pos)
+                    Pcm.floatToPcm16(samples, pos, writeBuffer, n, outputGain)
+                    buf = writeBuffer
+                    shorts = n
+                }
                 var off = 0
-                while (off < n) {
-                    val w = t.write(writeBuffer, off, n - off, AudioTrack.WRITE_BLOCKING)
-                    if (w < 0) {
-                        // A dead track never recovers: drop it so the next transmission opens a new one.
-                        track = null
-                        t.release()
-                        error("AudioTrack.write failed: $w")
-                    }
+                while (off < shorts) {
+                    val w = t.write(buf, off, shorts - off, AudioTrack.WRITE_BLOCKING)
+                    check(w >= 0) { "AudioTrack.write failed: $w" }
                     off += w
                 }
                 pos += n
@@ -249,10 +295,20 @@ class AndroidAudioEngine(
                 ensureActive()
                 Thread.sleep(5)
             }
+        } catch (e: IllegalStateException) {
+            // The output device went away mid-burst (cable unplugged, ERROR_DEAD_OBJECT). Drop the track so the next
+            // burst opens a new one on the current route instead of failing the same way forever.
+            if (track === t) track = null
+            runCatching { t.release() }
+            throw e
         } finally {
             runCatching {
                 t.pause()
                 t.flush()
+            }
+            if (keyer != null) {
+                runCatching { Thread.sleep(config.pttTailMs.toLong()) }
+                keyer.key(false)
             }
             audioManager.abandonAudioFocusRequest(focusRequest)
             guard.endTransmit()
@@ -261,18 +317,19 @@ class AndroidAudioEngine(
 
     private fun ensureTrack(): AudioTrack {
         track?.let { return it }
-        val minBuf = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val mask = if (stereo) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val minBuf = AudioTrack.getMinBufferSize(sampleRate, mask, AudioFormat.ENCODING_PCM_16BIT)
         val t = AudioTrack.Builder()
             .setAudioAttributes(playbackAttributes)
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setChannelMask(mask)
                     .build(),
             )
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 5 * 2)) // at least 200 ms
+            .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 5 * 2 * (if (stereo) 2 else 1))) // at least 200 ms
             .build()
         check(t.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack failed to initialise" }
         preferredOutput?.let { t.preferredDevice = it }
@@ -312,11 +369,15 @@ class AndroidAudioEngine(
             track?.release()
             track = null
         }
+        ptt?.close()
         txDispatcher.close()
     }
 
     private companion object {
-        const val REOPEN_DELAY_MS = 500L
+        /** Right-channel keying tone for VOX-tone PTT: well inside any audio interface's passband. */
+        const val VOX_TONE_HZ = 1_000.0
+        const val VOX_TONE_LEVEL = 0.7f
+        const val REOPEN_DELAY_MS = 200L
     }
 }
 

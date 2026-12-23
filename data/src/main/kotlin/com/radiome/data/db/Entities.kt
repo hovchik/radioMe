@@ -1,5 +1,6 @@
 package com.radiome.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -35,6 +36,14 @@ data class TransferEntity(
     val profile: String?,
     val createdAt: Long,
     val updatedAt: Long,
+    /** The other station's callsign: who sent an incoming transfer, who an outgoing one is for (null = all). */
+    val peer: String? = null,
+    /** It travelled sealed with the group key. */
+    @ColumnInfo(defaultValue = "0") val encrypted: Boolean = false,
+    /** Outgoing: callsigns that confirmed it, comma separated ("?" for an unidentified station). */
+    val deliveredTo: String? = null,
+    /** Incoming: the sender addressed it to every station rather than to us. */
+    @ColumnInfo(defaultValue = "0") val broadcast: Boolean = false,
 )
 
 /** A received chunk of an incoming transfer. */

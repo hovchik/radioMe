@@ -118,6 +118,8 @@ sealed interface SenderAction {
 
 class SenderSession(val transfer: OutgoingTransfer, private val arq: ArqConfig) {
     val sessionId: Int get() = transfer.sessionId
+    /** Many receivers: correction requests are merged and confirmations collected (see LinkController). */
+    val isBroadcast: Boolean get() = transfer.options.station?.broadcast == true
     var phase = SenderPhase.TRANSMITTING
         private set
     var repairRounds = 0
@@ -159,7 +161,10 @@ class SenderSession(val transfer: OutgoingTransfer, private val arq: ArqConfig) 
         if (polls > arq.maxPolls) return fail("no response from receiver")
         phase = SenderPhase.TRANSMITTING
         val opts = controlOptions(arq)
-        val bursts = Packetizer.bursts(listOf(transfer.headerFrame), opts.copy(chunkPayloadSize = transfer.options.chunkPayloadSize))
+        val bursts = Packetizer.bursts(
+            listOf(transfer.headerFrame),
+            opts.copy(chunkPayloadSize = transfer.options.chunkPayloadSize, station = transfer.options.station),
+        )
         return SenderAction.Transmit(bursts, listOf(Packetizer.HEADER_CHUNK), arq.controlProfile, isPoll = true)
     }
 

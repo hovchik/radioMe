@@ -76,7 +76,8 @@ Big-endian. All frames in one burst share the same payload capacity P (default 4
 | 9+P    | 2    | CRC-16/CCITT-FALSE over bytes 0 .. 8+P                      |
 | 11+P   | nsym | Reed-Solomon parity (added per codeword by `BurstCodec`)    |
 
-FrameType: `DATA = 1`, `HEADER = 2` (session metadata, defined in Phase 2), `NACK = 3`, `ACK = 4`.
+FrameType: `DATA = 1`, `HEADER = 2` (session metadata, defined in Phase 2), `NACK = 3`, `ACK = 4`,
+`STATION = 5`, `PROBE = 6`, `PROBE_REPORT = 7` (section 10). Older receivers drop frame types they do not know.
 
 NACK payload, whichever form covers more indices per frame:
 
@@ -132,7 +133,7 @@ HEADER frame payload:
 | Offset | Size | Field                                              |
 |--------|------|----------------------------------------------------|
 | 0      | 1    | Header version (= 1)                               |
-| 1      | 1    | Content type: TEXT = 1, IMAGE_WEBP = 2, BINARY = 3 |
+| 1      | 1    | Content type: TEXT = 1, IMAGE_WEBP = 2, BINARY = 3, IMAGE_PROGRESSIVE = 4, ENCRYPTED = 5, POSITION = 6, VOICE = 7 |
 | 2      | 1    | Flags: bit 0 = raw DEFLATE                         |
 | 3      | 4    | Wire length (bytes carried by DATA chunks)         |
 | 7      | 4    | Original length                                    |
@@ -170,13 +171,27 @@ Sender                                   Receiver
 * Half-duplex guard: captured audio is dropped while transmitting, the demodulator is reset afterwards, and a
   queued burst waits until the channel is quiet (listen before talk).
 
+### Progressive images (IMAGE_PROGRESSIVE = 4)
+
+The payload holds the same picture at increasing sizes, smallest first, sent uncompressed so payload offsets equal
+wire offsets:
+
+```
+level count n (1..4) | n x length u16 | level 0 WebP | level 1 WebP ...
+```
+
+The sender adds a preview about 1/8 of the long edge at the minimum quality (typically 100-250 bytes) when that
+costs at most a third of the picture. The receiver shows the preview as soon as its chunks are in, then draws the
+gap-free start of the full level over it (Android 9+ decodes incomplete WebP row by row), so the picture sharpens
+from the top while chunks arrive.
+
 ## 9. Android audio path (`core:audio`)
 
 * Capture: `AudioRecord` at 48 kHz mono 16-bit, `UNPROCESSED` source when the device reports support, else
   `VOICE_RECOGNITION`. AGC, noise suppression and echo cancellation are switched off on the session if the
   platform attaches them anyway. Capture runs on its own urgent-audio thread in 50 ms blocks from a fixed pool,
   so nothing is allocated per block.
-* If a read fails (device unplugged, audio server restarted), capture reopens the microphone every 500 ms until it
+* If a read fails (device unplugged, audio server restarted), capture reopens the microphone every 200 ms until it
   works. If the microphone cannot be opened at start, the radio stays off and the app says why.
 * Playback: `AudioTrack` in streaming mode on a dedicated urgent-audio thread. `play()` returns only after the
   last sample has actually played, so the link's turnaround timing is accurate.
@@ -185,3 +200,122 @@ Sender                                   Receiver
   cable when a wired/USB input and output are both present. The chosen devices are set as preferred devices.
 * `TransceiverService` is a foreground service (`microphone|mediaPlayback`) that owns the engine and the
   `LinkController`, so transfers continue with the screen off.
+
+## 10. Stations and link test
+
+### STATION frame (type 5)
+
+With a callsign set, every burst (data, poll, NACK, ACK, link test) starts with one STATION frame carrying the
+burst's SessionId. It is in clear on purpose: amateur rules require station identification.
+
+```
+flags u8 (bit 0 = broadcast) | source length s (0..10) | source ASCII | destination length d (0..10, 0 = all) | destination ASCII
+```
+
+Callsigns are upper case `A-Z 0-9 / -`, at most 10 characters. A receiver whose callsign differs from a non-empty
+destination drops the session (no NACK, no ACK, nothing shown). A session with no STATION frame, or an empty
+destination, is for everyone. NACK and ACK bursts carry the receiver's callsign with the sender as destination, so
+the sender learns who confirmed.
+
+### Link test (PROBE = 6, PROBE_REPORT = 7)
+
+The tester sends three bursts back to back: FAST with 6, STANDARD with 4 and ROBUST with 2 PROBE frames
+(P = 48, parity 20%, about 25 s in all). PROBE payload: `profile id | index | count | filler`.
+
+After the turnaround the receiver answers with one PROBE_REPORT frame (ROBUST):
+
+```
+version u8 (= 1) | entries u8 | entries x (profile id, sent, received, repaired, corrected bytes u16, SNR i8 in 0.5 dB, 127 = not heard)
+```
+
+Both sides suggest the fastest profile whose probes all arrived at or above its SNR floor (FAST 6 dB,
+STANDARD 0 dB), with parity `2 * ceil(2 * errors per frame + 1)` bytes, rounded up to 5% and kept within 20..50%;
+otherwise ROBUST at 50%. The tester gives up after twice the response timeout with no report.
+
+## 11. End-to-end encryption and position beacons
+
+> Encryption is not allowed on amateur radio bands. Use it on licence-free (PMR446, FRS) or licensed private
+> channels. The STATION frame (callsign) always stays in clear.
+
+### Group key
+
+Every member enters the same passphrase. The 256-bit key is `PBKDF2-HMAC-SHA256(passphrase, "RadioMe group key v1",
+150000 iterations)`. The app never stores the passphrase; Android keeps the derived key wrapped by a non-exportable
+AES key in the hardware-backed Keystore. People compare an 8-hex-digit fingerprint (`SHA-256("RadioMe fingerprint v1"
+|| key)`, first 4 bytes) by voice. The 2-byte key id on air is a different hash (`"RadioMe key id v1"`), so it says
+nothing about the fingerprint or the key.
+
+### Envelope (ENCRYPTED = 5)
+
+```
+envelope  : version u8 (= 1) | key id u16 | nonce 12 bytes (SecureRandom) | AES-256-GCM ciphertext | tag 16 bytes
+plaintext : inner content type | name length u8 | name | data length u16 | data | zero padding to a multiple of 16
+AAD       : version | key id | sender callsign (ASCII, from its STATION frame)
+```
+
+The session header shows only `ENCRYPTED`, an empty name and the envelope length. Content type, name and data are
+inside. Padding makes a position and a short text the same size on air. Binding the callsign as AAD means a recorded
+envelope replayed under another callsign fails the tag check. A receiver without the key, or with another
+group's key, reports "not readable" and stores nothing it can't verify.
+
+### Position (POSITION = 6, always sealed)
+
+```
+version u8 (= 1) | lat i32 (1e-7 deg) | lon i32 (1e-7 deg) | altitude i16 m | accuracy u16 m | speed u8 (0.5 m/s) | course u8 | fix time u32 (unix s)
+```
+
+That is 19 bytes, which seals to 63 bytes, so a beacon is one HEADER frame plus one DATA frame at P = 64 (ROBUST by default,
+about 5 s with the STATION frame). The link refuses to send a POSITION without a group key. Receivers put a fix on the map only if it
+opened with the group key, came from an identified station, and is newer than that station's last fix (and not more
+than 10 minutes in the future), so replaying an old beacon cannot move anyone.
+
+## 12. Broadcast, receipts and auto speed
+
+### Broadcast sessions
+
+A transfer with no destination while group mode is on sets the broadcast flag in its STATION frame. Every station
+that hears it answers, so answers must not collide:
+
+- A receiver waits a random 0..`broadcastBackoffMs` (4 s) after the turnaround before sending its NACK or ACK.
+- The sender keeps listening for turnaround + backoff + 1.5 s, merges every NACK it heard into one set of missing
+  chunks and sends a single repair over that serves all receivers.
+- The session is complete once an answer window passes with only ACKs (or silence after at least one ACK).
+  Each ACK is reported as `AckReceived(sid, by)`; an ACK whose station is unknown is recorded as `?`.
+
+Addressed (non-broadcast) transfers keep the one-receiver ARQ of section 8.
+
+### Delivery receipts
+
+History stores the callsigns that acknowledged each outgoing transfer (`deliveredTo`), shown as "Delivered to ..." on
+the message. For a broadcast this fills in as receivers answer.
+
+### Auto speed
+
+The app keeps an `AdaptiveRate` per link. After each outgoing transfer:
+
+- failed, or more than 15% of chunks missing after the first over: one step slower (Fast, Standard, Robust);
+- two transfers in a row with nothing missing: one step faster;
+- otherwise the profile stays.
+
+A link test's suggestion resets the starting point. Queued messages marked Auto take the current profile when they
+go on air, one at a time.
+
+## 13. Voice notes (VOICE = 7)
+
+Recorded speech is encoded with [Codec2](https://github.com/drowe67/codec2) (LGPL 2.1, vendored in
+`core/voice/src/main/cpp/codec2`, built as its own shared library) and sent like any other payload, with
+compression off because Codec2 frames do not deflate.
+
+```
+offset size field
+  0     1   version (= 1)
+  1     1   Codec2 mode (8 = 700C; 5 = 1200, 4 = 1300, 0 = 3200 are reserved for later)
+  2     1   bits per frame (28 for 700C)
+  3     2   frame count, u16 big-endian
+  5     ... frames back to back, each <bits per frame> bits, MSB first; the last byte is zero padded
+```
+
+The app records 8 kHz mono from the phone's own microphone (not the radio cable) for up to 30 s and uses 700C:
+40 ms frames of 28 bits, so 10 s of speech is 875 bytes plus the 5-byte header. That is about 36 s on air on
+Standard and 17 s on Fast. Playback uses the phone's speaker so a note is never fed into the radio's VOX.
+A voice note can be sealed with the group key like any other message (section 11).

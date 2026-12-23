@@ -4,6 +4,7 @@ import com.radiome.core.protocol.link.Direction
 import com.radiome.core.protocol.link.TransferTelemetry
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.Payload
+import com.radiome.core.protocol.payload.Position
 import com.radiome.data.db.RadioDatabase
 import com.radiome.data.db.TransferEntity
 import kotlinx.coroutines.flow.Flow
@@ -42,6 +43,13 @@ data class TransferRecord(
     val profile: String?,
     val createdAt: Long,
     val updatedAt: Long,
+    /** Sender of an incoming transfer, addressee of an outgoing one; null = unknown or all stations. */
+    val peer: String? = null,
+    val encrypted: Boolean = false,
+    /** Callsigns that confirmed an outgoing transfer. */
+    val deliveredTo: List<String> = emptyList(),
+    /** Incoming: addressed to every station, not to us. */
+    val broadcast: Boolean = false,
 )
 
 /**
@@ -58,7 +66,14 @@ class TransferRepository(
 
     fun byId(id: Long): TransferRecord? = dao.byId(id)?.toRecord()
 
-    fun recordOutgoing(sessionId: Int, payload: Payload, totalChunks: Int, profile: String): Long {
+    fun recordOutgoing(
+        sessionId: Int,
+        payload: Payload,
+        totalChunks: Int,
+        profile: String,
+        peer: String? = null,
+        encrypted: Boolean = false,
+    ): Long {
         val t = now()
         return dao.insert(
             TransferEntity(
@@ -67,7 +82,7 @@ class TransferRepository(
                 status = TransferStatus.SENDING.name,
                 contentType = payload.type.name,
                 name = payload.name,
-                text = if (payload.type == ContentType.TEXT) payload.asText() else null,
+                text = displayText(payload),
                 payload = payload.bytes,
                 headerBlob = null,
                 totalChunks = totalChunks,
@@ -78,20 +93,43 @@ class TransferRepository(
                 profile = profile,
                 createdAt = t,
                 updatedAt = t,
+                peer = peer,
+                encrypted = encrypted || payload.type == ContentType.POSITION,
             ),
         )
+    }
+
+    /** A station confirmed [sessionId]; [by] may be a comma list (broadcast) or null (unidentified). */
+    fun addDeliveredTo(sessionId: Int, by: String?) = updateLatest(sessionId, Direction.OUTGOING) {
+        val have = it.deliveredTo?.split(",")?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
+        val add = by?.split(",")?.map(String::trim)?.filter(String::isNotEmpty).orEmpty()
+        it.copy(deliveredTo = (have + add).distinct().joinToString(",").ifEmpty { null })
     }
 
     fun setOutgoingStatus(sessionId: Int, status: TransferStatus) = updateLatest(sessionId, Direction.OUTGOING) {
         it.copy(status = status.name)
     }
 
-    fun markReceived(sessionId: Int, payload: Payload) = updateLatest(sessionId, Direction.INCOMING) {
+    /**
+     * [unreadable]: it came encrypted and could not be opened; [payload] is then the sealed envelope.
+     * [broadcast]: the sender addressed it to every station.
+     */
+    fun markReceived(
+        sessionId: Int,
+        payload: Payload,
+        from: String? = null,
+        encrypted: Boolean = false,
+        unreadable: String? = null,
+        broadcast: Boolean = false,
+    ) = updateLatest(sessionId, Direction.INCOMING) {
         it.copy(
+            broadcast = broadcast,
+            peer = from ?: it.peer,
+            encrypted = encrypted,
             status = TransferStatus.COMPLETE.name,
             contentType = payload.type.name,
             name = payload.name,
-            text = if (payload.type == ContentType.TEXT) payload.asText() else null,
+            text = unreadable?.let { why -> "Encrypted message, not readable here: $why" } ?: displayText(payload),
             payload = payload.bytes,
             receivedChunks = it.totalChunks,
             lossPercent = 0.0,
@@ -105,6 +143,9 @@ class TransferRepository(
     /** Copy live counters from the link's telemetry. */
     fun applyTelemetry(t: TransferTelemetry) = updateLatest(t.sessionId, t.direction) {
         it.copy(
+            peer = if (t.direction == Direction.INCOMING) t.peer ?: it.peer else it.peer,
+            // Known from the sender's STATION frame, so a broadcast shows in "All stations" while it still arrives.
+            broadcast = if (t.direction == Direction.INCOMING && t.peer != null) t.broadcast else it.broadcast,
             totalChunks = if (t.totalChunks > 0) t.totalChunks else it.totalChunks,
             receivedChunks = if (t.direction == Direction.INCOMING) t.receivedChunks else it.receivedChunks,
             fecCorrectedBytes = t.fecCorrectedBytes,
@@ -130,6 +171,12 @@ class TransferRepository(
         }
     }
 
+    private fun displayText(p: Payload): String? = when (p.type) {
+        ContentType.TEXT -> p.asText()
+        ContentType.POSITION -> Position.decode(p.bytes)?.let { "Position %.5f, %.5f".format(java.util.Locale.ROOT, it.latitude, it.longitude) }
+        else -> null
+    }
+
     companion object {
         /** A session id is only matched to rows touched this recently (ids are 16-bit and get reused). */
         const val RECENT_WINDOW_MS = 12L * 60 * 60 * 1000
@@ -153,4 +200,8 @@ internal fun TransferEntity.toRecord() = TransferRecord(
     profile = profile,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    peer = peer,
+    encrypted = encrypted,
+    deliveredTo = deliveredTo?.split(",")?.filter { it.isNotEmpty() }.orEmpty(),
+    broadcast = broadcast,
 )
