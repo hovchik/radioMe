@@ -193,8 +193,8 @@ fun TransceiverApp(
     val fileActions = remember(viewModel) {
         FileActions({ filePicker.launch(arrayOf("*/*")) }, viewModel::clearFile, viewModel::sendFile, viewModel::queueFile)
     }
-    // Saving: the document picker asks where, then we write what is waiting here.
-    var pendingSave by remember { mutableStateOf<ByteArray?>(null) }
+    // Saving: the document picker asks where, then we write this record. Only the id, so it survives the app being killed.
+    var pendingSave by rememberSaveable { mutableStateOf<Long?>(null) }
     val saveContract = remember {
         object : ActivityResultContracts.CreateDocument("*/*") {
             override fun createIntent(context: Context, input: String): Intent =
@@ -202,10 +202,11 @@ fun TransceiverApp(
         }
     }
     val saver = rememberLauncherForActivityResult(saveContract) { uri ->
-        val bytes = pendingSave
+        val id = pendingSave
         pendingSave = null
-        if (uri != null && bytes != null) scope.launch {
-            viewModel.notify(if (FileIo.write(context, uri, bytes)) tr("Saved.") else tr("Could not save the file."))
+        if (uri != null) scope.launch {
+            val bytes = id?.let { viewModel.bytesToSave(it) }
+            viewModel.notify(if (bytes != null && FileIo.write(context, uri, bytes)) tr("Saved.") else tr("Could not save the file."))
         }
     }
     val historyActions = HistoryActions(
@@ -213,12 +214,12 @@ fun TransceiverApp(
         onPlayVoice = { r -> r.payload?.let(viewModel::playVoice) },
         onShareLog = { FileIo.shareText(context, tr("RadioMe history"), viewModel.historyText()) },
         onSaveLog = {
-            pendingSave = viewModel.historyText().toByteArray(Charsets.UTF_8)
+            pendingSave = TransceiverViewModel.SAVE_LOG
             saver.launch("radiome-history.txt")
         },
         onSave = { r ->
-            r.payload?.let { bytes ->
-                pendingSave = displayImageBytes(r.contentType, bytes)
+            if (r.payload != null) {
+                pendingSave = r.id
                 saver.launch(HistoryExport.suggestedName(r))
             }
         },

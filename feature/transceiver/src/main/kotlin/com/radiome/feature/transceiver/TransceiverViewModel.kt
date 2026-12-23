@@ -21,6 +21,7 @@ import com.radiome.core.protocol.crypto.SecureEnvelope
 import com.radiome.core.protocol.payload.Files
 import com.radiome.core.protocol.session.SessionHeader
 import com.radiome.feature.transceiver.share.HistoryExport
+import com.radiome.feature.transceiver.ui.displayImageBytes
 import com.radiome.feature.transceiver.voice.VoiceNotes
 import com.radiome.core.protocol.payload.VoiceNote
 import com.radiome.core.protocol.payload.Payload
@@ -733,6 +734,17 @@ class TransceiverViewModel @Inject constructor(
     /** The whole history as plain text, for sharing or saving. */
     fun historyText(): String = HistoryExport.text(historyItems.value)
 
+    /**
+     * What to write for record [id], or for the whole history when it is [SAVE_LOG]. Reads the stored history: if the
+     * app was killed behind the system's file dialog, [historyItems] is still empty when the dialog returns.
+     */
+    suspend fun bytesToSave(id: Long): ByteArray? {
+        val records = history.observe().first()
+        if (id == SAVE_LOG) return HistoryExport.text(records).toByteArray(Charsets.UTF_8)
+        val r = records.firstOrNull { it.id == id } ?: return null
+        return r.payload?.let { displayImageBytes(r.contentType, it) }
+    }
+
     val pttDevice: StateFlow<String?> get() = client.pttDevice
 
     /** Input spectrum for the waterfall; the link computes it only while this is collected. */
@@ -958,10 +970,12 @@ class TransceiverViewModel @Inject constructor(
         viewModelScope.launch { scheduler.notices.collect { _messages.trySend(it) } }
     }
 
-    private companion object {
-        const val TICK_MS = 2_000L
-        const val RECORD_TICK_MS = 250L
-        const val QUEUE_ITEM_TIMEOUT_MS = 30 * 60_000L
-        const val MUTED = "Media volume is muted, so the radio will hear nothing. Turn it up to about 70%."
+    companion object {
+        /** Stands for the whole history in [bytesToSave]; record ids start at 1. */
+        const val SAVE_LOG = -1L
+        private const val TICK_MS = 2_000L
+        private const val RECORD_TICK_MS = 250L
+        private const val QUEUE_ITEM_TIMEOUT_MS = 30 * 60_000L
+        private const val MUTED = "Media volume is muted, so the radio will hear nothing. Turn it up to about 70%."
     }
 }

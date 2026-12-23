@@ -494,6 +494,15 @@ class TransceiverViewModelTest {
     }
 
     @Test
+    fun savingReadsTheStoredHistoryEvenBeforeTheScreenHasIt() = runBlocking {
+        history.items.value = listOf(failed(1, "first", at = 10))
+        assertTrue(vm.historyItems.value.isEmpty()) // as after a restart behind the file dialog
+        assertEquals("first", vm.bytesToSave(1)!!.decodeToString())
+        assertTrue(vm.bytesToSave(TransceiverViewModel.SAVE_LOG)!!.decodeToString().contains("first"))
+        assertNull(vm.bytesToSave(2))
+    }
+
+    @Test
     fun deleteFailedRemovesOnlyFailedRecords() = runBlocking {
         val ok = failed(3, "fine", at = 300).copy(status = com.radiome.data.TransferStatus.DELIVERED)
         history.items.value = listOf(failed(1, "a", at = 100), ok)
