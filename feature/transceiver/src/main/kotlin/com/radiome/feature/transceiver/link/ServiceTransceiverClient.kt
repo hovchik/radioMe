@@ -66,6 +66,7 @@ class ServiceTransceiverClient(
     override val rx: StateFlow<DemodTelemetry> = fromLink(DemodTelemetry()) { it.rxTelemetry }
     override val transfers: StateFlow<Map<Int, TransferTelemetry>> = fromLink(emptyMap()) { it.transfers }
     override val events: Flow<LinkEvent> = link.flatMapLatest { it?.events ?: emptyFlow() }
+    override val errors: Flow<String> = service.flatMapLatest { it?.errors ?: emptyFlow() }
     override val route: StateFlow<RouteInfo?> = service
         .flatMapLatest { it?.route ?: flowOf(null) }
         .map { r -> r?.let { RouteInfo(it.mode, it.inputName, it.outputName) } }

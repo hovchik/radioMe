@@ -11,9 +11,9 @@ The air protocol (frame layout, tone tables, FEC parameters) is in [docs/PROTOCO
 |-----------------------|---------|-----------------------------------------------------------------------------|
 | `core:dsp`            | Phase 1 | Pure Kotlin: MFSK modem, chirp sync, Reed-Solomon, interleaver, link frames, radio channel simulator |
 | `core:protocol`       | Phase 2 | Packetizer, DEFLATE, image pipeline, chunk tracker, half-duplex NACK/ARQ, `LinkController` |
-| `core:audio`          | Phase 3 | `AudioPort` on AudioRecord (UNPROCESSED) / AudioTrack, half-duplex guard, acoustic vs cable routing, foreground service hosting the link |
+| `core:audio`          | Phase 3 | `AudioPort` on AudioRecord (UNPROCESSED) / AudioTrack, half-duplex guard, acoustic vs cable routing, foreground service hosting the link, alerts for messages received in the background |
 | `data`                | Phase 3 | Room history of transfers and persisted partial chunks (`RoomSessionStore`) |
-| `feature:transceiver` | Phase 4 | Compose UI: radio dashboard (level, SNR, live chunk map, FEC and loss stats, correction requests), text and image composer with exact size and air time, history, settings (DataStore) |
+| `feature:transceiver` | Phase 4 | Compose UI: radio dashboard (level, SNR, live chunk map, FEC and loss stats, correction requests), text and image composer with exact size and air time, history (share text, save images, send failed transfers again), settings (DataStore) |
 | `app`                 | Phase 4 | Application shell: Hilt wiring, Room, the service's dependencies, permissions, launcher icon |
 
 ## Build and test

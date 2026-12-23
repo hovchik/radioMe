@@ -118,7 +118,13 @@ fun TransceiverApp(viewModel: TransceiverViewModel = hiltViewModel()) {
                 onCancel = { viewModel.cancel(it) },
                 modifier = modifier,
             )
-            Tab.HISTORY -> HistoryScreen(history, { viewModel.deleteHistory(it) }, modifier)
+            Tab.HISTORY -> HistoryScreen(
+                items = history,
+                onDelete = { viewModel.deleteHistory(it) },
+                onResend = viewModel::resend,
+                onSaveImage = { uri, bytes -> viewModel.saveImage(uri, bytes) },
+                modifier = modifier,
+            )
             Tab.SETTINGS -> SettingsScreen(settings, viewModel::updateSettings, viewModel::stopListening, modifier)
         }
     }

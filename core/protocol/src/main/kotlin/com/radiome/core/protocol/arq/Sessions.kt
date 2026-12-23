@@ -16,7 +16,6 @@ import com.radiome.core.protocol.session.ReceiverSnapshot
 import com.radiome.core.protocol.session.SessionHeader
 import com.radiome.core.protocol.session.TransferOptions
 
-/** Options for NACK / ACK / poll bursts. */
 /**
  * Options for NACK / ACK / poll bursts. A whole correction request always fits one burst
  * (255 frames x 360 chunks per bitmap frame > 65535 chunks), so the sender never acts on half a NACK.
@@ -35,8 +34,13 @@ sealed interface ReceiverAction {
     data class Corrupt(val reason: String) : ReceiverAction
 }
 
-class ReceiverSession(val sessionId: Int, val tracker: ChunkTracker = ChunkTracker(sessionId), repairRounds: Int = 0) {
-    var phase: ReceiverPhase = if (tracker.isComplete) ReceiverPhase.COMPLETE else ReceiverPhase.RECEIVING
+class ReceiverSession(
+    val sessionId: Int,
+    val tracker: ChunkTracker = ChunkTracker(sessionId),
+    repairRounds: Int = 0,
+    delivered: Boolean = false,
+) {
+    var phase: ReceiverPhase = if (delivered) ReceiverPhase.COMPLETE else ReceiverPhase.RECEIVING
         private set
     var repairRounds: Int = repairRounds
         private set
@@ -94,10 +98,10 @@ class ReceiverSession(val sessionId: Int, val tracker: ChunkTracker = ChunkTrack
 
     fun ackFrame(): Frame = Frame(FrameType.ACK, sessionId, 0, tracker.totalChunks ?: 0, ByteArray(0))
 
-    fun snapshot(): ReceiverSnapshot = tracker.snapshot(repairRounds)
+    fun snapshot(): ReceiverSnapshot = tracker.snapshot(repairRounds).copy(delivered = phase == ReceiverPhase.COMPLETE)
 
     companion object {
-        fun restore(s: ReceiverSnapshot) = ReceiverSession(s.sessionId, ChunkTracker.restore(s), s.repairRounds)
+        fun restore(s: ReceiverSnapshot) = ReceiverSession(s.sessionId, ChunkTracker.restore(s), s.repairRounds, s.delivered)
     }
 }
 
@@ -129,7 +133,7 @@ class SenderSession(val transfer: OutgoingTransfer, private val arq: ArqConfig) 
     }
 
     fun onNack(requested: List<Int>): SenderAction {
-        if (phase == SenderPhase.COMPLETE || phase == SenderPhase.FAILED || phase == SenderPhase.CANCELLED) return SenderAction.Ignore
+        if (finished) return SenderAction.Ignore
         val wanted = requested.filter { it == Packetizer.HEADER_CHUNK || it in transfer.dataFrames.indices }.distinct().sorted()
         if (wanted.isEmpty()) return SenderAction.Ignore
         repairRounds++
@@ -159,8 +163,11 @@ class SenderSession(val transfer: OutgoingTransfer, private val arq: ArqConfig) 
         return SenderAction.Transmit(bursts, listOf(Packetizer.HEADER_CHUNK), arq.controlProfile, isPoll = true)
     }
 
+    /** True once nothing more should go on air for this transfer. */
+    val finished: Boolean get() = phase != SenderPhase.TRANSMITTING && phase != SenderPhase.AWAITING_RESPONSE
+
     fun cancel() {
-        phase = SenderPhase.CANCELLED
+        if (!finished) phase = SenderPhase.CANCELLED
     }
 
     /** The transfer cannot continue (for example the audio output failed). */

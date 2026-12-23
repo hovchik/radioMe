@@ -55,5 +55,8 @@ internal class SymbolUnpacker(byteCount: Int, private val bits: Int) {
         }
     }
 
+    /** Flags every byte not completely received yet: the burst ended early. */
+    fun eraseRest() = erasures.fill(true, minOf(bitIndex ushr 3, erasures.size))
+
     fun erasurePositions(): IntArray = erasures.indices.filter { erasures[it] }.toIntArray()
 }

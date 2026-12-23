@@ -1,5 +1,8 @@
 package com.radiome.feature.transceiver
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import com.radiome.core.audio.RoutePreference
 import com.radiome.core.dsp.modem.DemodTelemetry
 import com.radiome.core.protocol.image.RasterImage
@@ -19,6 +22,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** In memory: DataStore's file storage cannot overwrite its file on Windows, so a second write fails there. */
+class MemoryPreferences : DataStore<Preferences> {
+    override val data = MutableStateFlow(emptyPreferences())
+    private val lock = Mutex()
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+        lock.withLock { transform(data.value).also { data.value = it.toPreferences() } }
+}
 
 class FakeClient : TransceiverClient {
     override val running = MutableStateFlow(false)
@@ -27,6 +40,7 @@ class FakeClient : TransceiverClient {
     override val transfers = MutableStateFlow<Map<Int, TransferTelemetry>>(emptyMap())
     override val events = MutableSharedFlow<LinkEvent>(extraBufferCapacity = 16)
     override val route: StateFlow<RouteInfo?> = MutableStateFlow(null)
+    override val errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
     val sent = mutableListOf<Pair<Payload, TransferOptions>>()
     var restarts = 0
@@ -69,6 +83,12 @@ class FakeCodec(private val width: Int = 640, private val height: Int = 480) : I
     override suspend fun load(uri: String, maxEdge: Int): RasterImage {
         gate?.await()
         return RasterImage(width, height, IntArray(width * height) { 0xFF336699.toInt() })
+    }
+
+    val saved = mutableMapOf<String, ByteArray>()
+    override suspend fun save(uri: String, bytes: ByteArray) {
+        if (uri == "content://full") throw java.io.IOException("disk full")
+        saved[uri] = bytes
     }
 
     override fun encodeWebp(image: RasterImage, quality: Int): ByteArray {

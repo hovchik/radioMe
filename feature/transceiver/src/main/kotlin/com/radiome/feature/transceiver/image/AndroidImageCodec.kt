@@ -18,6 +18,9 @@ interface ImageCodec : ImageEncoder {
     /** Decode the image at [uri] (a content:// URI from the photo picker), at most [maxEdge] px on its long side. */
     suspend fun load(uri: String, maxEdge: Int = LOAD_MAX_EDGE): RasterImage
 
+    /** Write encoded [bytes] to [uri], a document the user just created. */
+    suspend fun save(uri: String, bytes: ByteArray)
+
     companion object {
         /** Big enough for the 320 px preset to downscale from, small enough to keep memory low. */
         const val LOAD_MAX_EDGE = 1024
@@ -34,6 +37,11 @@ class AndroidImageCodec(context: Context) : ImageCodec {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    override suspend fun save(uri: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
+        val out = resolver.openOutputStream(Uri.parse(uri)) ?: error("could not open the file")
+        out.use { it.write(bytes) }
     }
 
     override fun encodeWebp(image: RasterImage, quality: Int): ByteArray {
@@ -85,5 +93,14 @@ class AndroidImageCodec(context: Context) : ImageCodec {
     }
 }
 
-/** Decode received / prepared WebP bytes for display. Null if the bytes are not an image. */
-fun decodeImage(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+/**
+ * Decode received / prepared WebP bytes for display. Null if the bytes are not an image. Subsampled above
+ * [ImageCodec.LOAD_MAX_EDGE]: a few received bytes can declare a picture that would not fit in memory.
+ */
+fun decodeImage(bytes: ByteArray): Bitmap? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    var sample = 1
+    while (maxOf(opts.outWidth, opts.outHeight) / sample > ImageCodec.LOAD_MAX_EDGE) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}

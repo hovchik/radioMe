@@ -8,6 +8,7 @@ import com.radiome.core.protocol.image.ImagePreset
 import com.radiome.core.protocol.image.PreparedImage
 import com.radiome.core.protocol.image.RasterImage
 import com.radiome.core.protocol.payload.CompressionMode
+import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.Payload
 import com.radiome.core.protocol.session.AirtimeEstimator
 import com.radiome.data.TransferRecord
@@ -150,16 +151,41 @@ class TransceiverViewModel @Inject constructor(
         val c = _compose.value
         if (c.draft.isBlank() || c.sending) return
         viewModelScope.launch {
-            _compose.update { it.copy(sending = true) }
-            warnIfMuted()
-            val sid = client.send(Payload.text(c.draft), settings.value.transferOptions(c.profile))
-            if (sid == null) {
-                _messages.trySend("Turn the radio on first.")
-                _compose.update { it.copy(sending = false) }
-            } else {
-                _compose.update { it.copy(draft = "", textEstimate = null, sending = false) }
-            }
+            if (transmit(Payload.text(c.draft), c.profile)) _compose.update { it.copy(draft = "", textEstimate = null) }
         }
+    }
+
+    /** Queues [payload] and tells the user when that is not possible. */
+    private suspend fun transmit(payload: Payload, profile: ModemProfile): Boolean {
+        if (payload.bytes.size > Payload.MAX_BYTES) {
+            _messages.trySend("Too large to send: the limit is ${Presenters.formatBytes(Payload.MAX_BYTES)}.")
+            return false
+        }
+        _compose.update { it.copy(sending = true) }
+        warnIfMuted()
+        val options = settings.value.transferOptions(profile)
+        // WebP is already entropy coded.
+        val sid = client.send(payload, if (payload.type == ContentType.IMAGE_WEBP) options.copy(compression = CompressionMode.NEVER) else options)
+        _compose.update { it.copy(sending = false) }
+        if (sid == null) _messages.trySend("Turn the radio on first.")
+        return sid != null
+    }
+
+    /** Sends a failed or cancelled transfer from the history again, as a new transfer with the current profile. */
+    fun resend(record: TransferRecord) {
+        val type = record.contentType ?: return
+        val bytes = record.payload ?: return
+        if (_compose.value.sending) return
+        viewModelScope.launch {
+            if (transmit(Payload(type, bytes, record.name), _compose.value.profile)) _messages.trySend("Sending again.")
+        }
+    }
+
+    /** [uri] is the document the user created for the image. */
+    fun saveImage(uri: String, bytes: ByteArray) = viewModelScope.launch {
+        val saved = runCatching { codec.save(uri, bytes) }
+        saved.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        _messages.trySend(if (saved.isSuccess) "Image saved." else "Could not save the image.")
     }
 
     /** [uri] is the content:// URI the photo picker returned. */
@@ -228,12 +254,7 @@ class TransceiverViewModel @Inject constructor(
         val c = _compose.value
         if (c.sending || c.image?.busy == true) return
         viewModelScope.launch {
-            _compose.update { it.copy(sending = true) }
-            val options = settings.value.transferOptions(c.profile).copy(compression = CompressionMode.NEVER)
-            warnIfMuted()
-            val sid = client.send(p.payload, options)
-            _compose.update { it.copy(sending = false) }
-            if (sid == null) _messages.trySend("Turn the radio on first.") else clearImage()
+            if (transmit(p.payload, c.profile)) clearImage()
         }
     }
 
@@ -245,7 +266,12 @@ class TransceiverViewModel @Inject constructor(
             val new = settingsRepository.update(change)
             client.applyLive(new.routePreference, new.outputGain)
             if (client.running.value && new.needsLinkRestart(old)) _restartPending.value = true
-            _compose.update { it.copy(textEstimate = estimate(it.draft, it.profile)) }
+            _compose.update {
+                val profile = if (new.defaultProfile != old.defaultProfile) new.defaultProfile else it.profile
+                it.copy(profile = profile, textEstimate = Presenters.textEstimate(it.draft, new.transferOptions(profile), airtime))
+            }
+            // The air time shown for a picked image depends on the same options.
+            if (new.transferOptions() != old.transferOptions()) prepareImage()
         }
     }
 
@@ -257,6 +283,7 @@ class TransceiverViewModel @Inject constructor(
     fun deleteHistory(id: Long) = viewModelScope.launch { history.delete(id) }
 
     init {
+        viewModelScope.launch { client.errors.collect { _messages.trySend(it) } }
         viewModelScope.launch {
             client.events.collect { e ->
                 Presenters.eventMessage(e, settings.value.autoNack)?.let { _messages.trySend(it) }

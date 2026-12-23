@@ -21,6 +21,9 @@ interface TransferDao {
     @Query("SELECT * FROM transfers WHERE direction = 'INCOMING' AND status IN ('RECEIVING', 'INCOMPLETE') ORDER BY updatedAt DESC")
     fun incompleteIncoming(): List<TransferEntity>
 
+    @Query("UPDATE transfers SET status = :to WHERE direction = :direction AND status = :from AND createdAt < :before")
+    fun changeStatus(direction: String, from: String, to: String, before: Long)
+
     @Insert
     fun insert(entity: TransferEntity): Long
 

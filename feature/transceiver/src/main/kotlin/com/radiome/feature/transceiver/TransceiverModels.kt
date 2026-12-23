@@ -19,6 +19,8 @@ import com.radiome.core.protocol.session.ChunkState
 import com.radiome.core.protocol.session.TransferOptions
 import com.radiome.core.audio.VolumeAdvice
 import com.radiome.core.audio.volumeAdvice
+import com.radiome.data.TransferRecord
+import com.radiome.data.TransferStatus
 import com.radiome.feature.transceiver.link.OutputStatus
 import com.radiome.feature.transceiver.link.RouteInfo
 import kotlin.math.roundToInt
@@ -158,6 +160,10 @@ object Presenters {
         .filter { it.sessionId !in hidden }
         .map { card(it) }
         .sortedWith(compareBy<TransferCard> { it.finished }.thenByDescending { it.startedAtMs })
+
+    /** Sent transfers that did not make it and are still stored in full. */
+    fun canResend(r: TransferRecord): Boolean = r.direction == Direction.OUTGOING && r.payload != null &&
+        (r.status == TransferStatus.FAILED || r.status == TransferStatus.CANCELLED)
 
     fun isFinished(t: TransferTelemetry): Boolean = t.phase in finishedPhases
 

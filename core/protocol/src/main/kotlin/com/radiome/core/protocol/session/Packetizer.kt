@@ -42,6 +42,7 @@ object Packetizer {
     fun packetize(payload: Payload, sessionId: Int, options: TransferOptions = TransferOptions()): OutgoingTransfer {
         require(sessionId in 0..0xFFFF)
         val original = payload.bytes
+        require(original.size <= Payload.MAX_BYTES) { "payload too large: ${original.size} bytes" }
         val deflated = if (options.compression == CompressionMode.AUTO && original.isNotEmpty()) Deflate.compress(original) else null
         val compressed = deflated != null && deflated.size < original.size
         val wire = if (compressed) deflated!! else original

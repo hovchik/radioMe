@@ -58,6 +58,7 @@ class MfskDemodulator(
     private var sigAcc = 0.0
     private var noiseAcc = 0.0
     private var erasedSymbols = 0
+    private var erasedRun = 0
     private var headerErased = 0
     private var syncCorrelation = 0.0
     private var levelDbfs = Double.NEGATIVE_INFINITY
@@ -174,6 +175,7 @@ class MfskDemodulator(
         sigAcc = 0.0
         noiseAcc = 0.0
         erasedSymbols = 0
+        erasedRun = 0
         startSection(PhyHeader.HEADER_PROFILE, PhyHeader.SYMBOLS, PhyHeader.ENCODED_SIZE, (pos + l).toDouble())
         state = RxState.SYNC_LOCKED
         listener?.onSyncDetected(rho)
@@ -208,6 +210,11 @@ class MfskDemodulator(
             progressed = true
             symbolsDone++
             if (state == RxState.RECEIVING) listener?.onProgress(symbolsDone, symbolsTotal)
+            if (state == RxState.RECEIVING && erasedRun * b.profile.symbolSamples >= SIGNAL_LOST_SAMPLES) {
+                // The sender stopped mid-burst: hand up what arrived instead of staying deaf for the announced length.
+                unpack.eraseRest()
+                break
+            }
         }
         if (state == RxState.SYNC_LOCKED) finishHeader(unpack) else finishBody(unpack, out)
         return true
@@ -230,7 +237,9 @@ class MfskDemodulator(
         var adjust = 0.0
         if (erased) {
             erasedSymbols++
+            erasedRun++
         } else {
+            erasedRun = 0
             val early = b.tones[k].power(buf, w - b.gate, b.window)
             val late = b.tones[k].power(buf, w + b.gate, b.window)
             val err = (late - early) / (late + early + 1e-12)
@@ -281,6 +290,8 @@ class MfskDemodulator(
 
     private companion object {
         const val TIMING_GAIN = 0.08
+        /** 8 s without signal ends a burst. Longer than any drop-out the interleaver or ARQ is expected to ride out. */
+        const val SIGNAL_LOST_SAMPLES = 8 * ModemConfig.SAMPLE_RATE
         const val LEVEL_ALPHA = 0.05
         const val REFERENCE_BANDWIDTH_HZ = 2500.0
     }

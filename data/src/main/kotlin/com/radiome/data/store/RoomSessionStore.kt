@@ -90,6 +90,7 @@ class RoomSessionStore(
             repairedChunks = chunks.filter { it.fecRepaired }.map { it.chunkIndex }.toSet(),
             fecCorrectedBytes = fecCorrectedBytes,
             repairRounds = repairRounds,
+            delivered = status == TransferStatus.COMPLETE.name,
         )
     }
 

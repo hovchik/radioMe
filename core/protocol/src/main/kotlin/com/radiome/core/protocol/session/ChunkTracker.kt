@@ -24,6 +24,8 @@ data class ReceiverSnapshot(
     val repairedChunks: Set<Int>,
     val fecCorrectedBytes: Int,
     val repairRounds: Int,
+    /** The payload was already handed to the user. */
+    val delivered: Boolean = false,
 )
 
 /**
@@ -99,15 +101,6 @@ class ChunkTracker(val sessionId: Int) {
     fun states(): List<ChunkState> = List(totalChunks ?: 0) { state(it) }
 
     fun chunks(): Map<Int, ByteArray> = chunks
-
-    /** Best-effort partial payload: received wire bytes with zeros where chunks are missing. */
-    fun partialWire(): ByteArray? {
-        val h = header ?: return null
-        val total = totalChunks ?: return null
-        val out = ByteArray(h.wireLength)
-        for (i in 0 until total) chunks[i]?.copyInto(out, minOf(out.size, i * h.chunkPayloadSize))
-        return out
-    }
 
     fun snapshot(repairRounds: Int): ReceiverSnapshot =
         ReceiverSnapshot(sessionId, totalChunks, header, HashMap(chunks), HashSet(repaired), fecCorrectedBytes, repairRounds)

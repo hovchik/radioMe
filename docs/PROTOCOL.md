@@ -163,6 +163,9 @@ Sender                                   Receiver
 * If the sender hears nothing for 6 s of quiet, it re-sends only its HEADER frame as a poll (up to 2 times).
   A receiver that already has the session answers the poll with a NACK, or with an ACK if it is already complete.
 * A sender serves at most 5 repair rounds.
+* A payload is at most 512 KiB. A HEADER frame that announces more, or a wire length above the original length, is
+  ignored.
+* A burst whose signal is gone for 8 s ends there: the chunks that arrived are kept and the receiver listens again.
 * All timers run on the audio clock (input samples), so the behaviour matches between devices and in tests.
 * Half-duplex guard: captured audio is dropped while transmitting, the demodulator is reset afterwards, and a
   queued burst waits until the channel is quiet (listen before talk).
@@ -173,6 +176,8 @@ Sender                                   Receiver
   `VOICE_RECOGNITION`. AGC, noise suppression and echo cancellation are switched off on the session if the
   platform attaches them anyway. Capture runs on its own urgent-audio thread in 50 ms blocks from a fixed pool,
   so nothing is allocated per block.
+* If a read fails (device unplugged, audio server restarted), capture reopens the microphone every 500 ms until it
+  works. If the microphone cannot be opened at start, the radio stays off and the app says why.
 * Playback: `AudioTrack` in streaming mode on a dedicated urgent-audio thread. `play()` returns only after the
   last sample has actually played, so the link's turnaround timing is accurate.
 * Half-duplex guard: capture is muted while transmitting and for 150 ms after, on top of the link's own guard.

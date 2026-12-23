@@ -113,12 +113,20 @@ class TransferRepository(
         )
     }
 
+    /** The link that ran transfers created before [before] is gone, so none of them is still in progress. */
+    fun closeInterrupted(before: Long = now()) = db.runInTransaction {
+        dao.changeStatus(Direction.OUTGOING.name, TransferStatus.SENDING.name, TransferStatus.FAILED.name, before)
+        dao.changeStatus(Direction.INCOMING.name, TransferStatus.RECEIVING.name, TransferStatus.INCOMPLETE.name, before)
+    }
+
     fun delete(id: Long) = dao.delete(id)
 
     private fun updateLatest(sessionId: Int, direction: Direction, change: (TransferEntity) -> TransferEntity) {
         db.runInTransaction {
             val e = dao.latest(sessionId, direction.name, now() - RECENT_WINDOW_MS) ?: return@runInTransaction
-            dao.update(change(e).copy(updatedAt = now()))
+            val changed = change(e)
+            // Telemetry repeats for finished transfers too: an unchanged row must keep its time and place in the history.
+            if (changed != e) dao.update(changed.copy(updatedAt = now()))
         }
     }
 

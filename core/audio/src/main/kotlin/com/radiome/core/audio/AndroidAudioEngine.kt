@@ -82,8 +82,8 @@ class AndroidAudioEngine(
     @Volatile var droppedBlocks: Long = 0
         private set
 
-    private var record: AudioRecord? = null
-    private var track: AudioTrack? = null
+    @Volatile private var record: AudioRecord? = null
+    @Volatile private var track: AudioTrack? = null
     @Volatile private var capturing = false
     private var captureThread: Thread? = null
 
@@ -106,11 +106,17 @@ class AndroidAudioEngine(
         }
     }
 
-    /** Starts capture. The caller must hold RECORD_AUDIO. */
-    @SuppressLint("MissingPermission")
+    /** Starts capture. The caller must hold RECORD_AUDIO. Throws if the microphone cannot be opened. */
     @Synchronized
     fun startCapture() {
         if (capturing) return
+        record = openRecord()
+        capturing = true
+        captureThread = Thread(::captureLoop, "radiome-rx").apply { start() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openRecord(): AudioRecord {
         val source = if (usesUnprocessedSource) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord.Builder()
@@ -124,36 +130,59 @@ class AndroidAudioEngine(
             )
             .setBufferSizeInBytes(maxOf(minBuf * 4, sampleRate * 2 / 2)) // at least 500 ms
             .build()
-        check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord failed to initialise" }
-        disableEffects(rec.audioSessionId)
-        preferredInput?.let { rec.preferredDevice = it }
-        record = rec
-        capturing = true
-        rec.startRecording()
-        captureThread = Thread({ captureLoop(rec) }, "radiome-rx").apply { start() }
+        try {
+            check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord failed to initialise" }
+            disableEffects(rec.audioSessionId)
+            preferredInput?.let { rec.preferredDevice = it }
+            rec.startRecording()
+            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "the microphone is in use" }
+        } catch (e: RuntimeException) {
+            rec.release()
+            throw e
+        }
+        return rec
     }
 
     @Synchronized
     fun stopCapture() {
         capturing = false
-        captureThread?.join(500)
-        captureThread = null
-        record?.run {
-            runCatching { stop() }
-            release()
+        // Unblocks a pending read. The capture thread owns the recorder and releases it.
+        record?.runCatching { stop() }
+        captureThread?.run {
+            interrupt()
+            join(500)
         }
+        captureThread = null
+    }
+
+    /** Reopens the microphone after a read error (device unplugged, audio server restarted). Null: try again. */
+    private fun reopenRecord(): AudioRecord? = try {
+        Thread.sleep(REOPEN_DELAY_MS)
+        openRecord().also { record = it }
+    } catch (_: InterruptedException) {
+        null
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    private fun closeRecord() {
+        record?.release()
         record = null
     }
 
-    private fun captureLoop(rec: AudioRecord) {
+    private fun captureLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val n = config.blockSamples
         val pcm = ShortArray(n)
         while (capturing) {
+            val rec = record ?: reopenRecord() ?: continue
             var read = 0
             while (read < n && capturing) {
                 val r = rec.read(pcm, read, n - read, AudioRecord.READ_BLOCKING)
-                if (r < 0) break
+                if (r < 0) {
+                    closeRecord()
+                    break
+                }
                 read += r
             }
             if (read < n) continue
@@ -169,6 +198,7 @@ class AndroidAudioEngine(
                 droppedBlocks++
             }
         }
+        closeRecord()
     }
 
     /** Device the last transmission actually played through ("Speaker", "USB audio"...), for the status line. */
@@ -202,7 +232,12 @@ class AndroidAudioEngine(
                 var off = 0
                 while (off < n) {
                     val w = t.write(writeBuffer, off, n - off, AudioTrack.WRITE_BLOCKING)
-                    check(w >= 0) { "AudioTrack.write failed: $w" }
+                    if (w < 0) {
+                        // A dead track never recovers: drop it so the next transmission opens a new one.
+                        track = null
+                        t.release()
+                        error("AudioTrack.write failed: $w")
+                    }
                     off += w
                 }
                 pos += n
@@ -272,9 +307,16 @@ class AndroidAudioEngine(
     override fun close() {
         stopCapture()
         filled.close()
-        track?.release()
-        track = null
+        // On the playback thread, so a write in progress finishes first. close() still runs what is queued.
+        txExecutor.execute {
+            track?.release()
+            track = null
+        }
         txDispatcher.close()
+    }
+
+    private companion object {
+        const val REOPEN_DELAY_MS = 500L
     }
 }
 

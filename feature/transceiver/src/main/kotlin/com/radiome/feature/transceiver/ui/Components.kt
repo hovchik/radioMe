@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -200,6 +199,4 @@ fun PayloadImage(bytes: ByteArray, description: String, modifier: Modifier = Mod
         modifier = modifier,
     )
 }
-
-val RoundedSmall = RoundedCornerShape(8.dp)
 

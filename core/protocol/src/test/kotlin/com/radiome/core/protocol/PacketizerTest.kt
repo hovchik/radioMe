@@ -103,4 +103,14 @@ class PacketizerTest {
             assertTrue(kotlin.math.abs(actual - estimate) <= 3, "$profile: estimate $estimate ms, actual $actual ms")
         }
     }
+
+    @Test
+    fun `a header announcing an absurd length is rejected`() {
+        val ok = com.radiome.core.protocol.session.SessionHeader(ContentType.TEXT, true, 100, 200, 0, 48)
+        fun roundTrip(h: com.radiome.core.protocol.session.SessionHeader) =
+            com.radiome.core.protocol.session.SessionHeader.decode(h.encode(48))
+        assertEquals(ok, roundTrip(ok))
+        assertEquals(null, roundTrip(ok.copy(originalLength = Int.MAX_VALUE)))
+        assertEquals(null, roundTrip(ok.copy(wireLength = 201)))
+    }
 }

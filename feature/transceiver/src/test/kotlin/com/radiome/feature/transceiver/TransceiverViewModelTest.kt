@@ -1,10 +1,13 @@
 package com.radiome.feature.transceiver
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.protocol.image.MaxEdge
 import com.radiome.core.protocol.payload.CompressionMode
+import com.radiome.core.protocol.link.Direction
 import com.radiome.core.protocol.payload.ContentType
+import com.radiome.core.protocol.payload.Payload
+import com.radiome.data.TransferRecord
+import com.radiome.data.TransferStatus
 import com.radiome.feature.transceiver.settings.SettingsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -24,14 +27,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransceiverViewModelTest {
-    @get:Rule val tmp = TemporaryFolder()
-
     private val client = FakeClient()
     private val codec = FakeCodec()
     private lateinit var scope: CoroutineScope
@@ -42,8 +41,7 @@ class TransceiverViewModelTest {
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val file = tmp.newFolder().resolve("s.preferences_pb")
-        settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }), scope)
+        settings = SettingsRepository(MemoryPreferences(), scope)
         vm = TransceiverViewModel(client, FakeHistory(), settings, codec).apply { workDispatcher = Dispatchers.Unconfined }
     }
 
@@ -130,6 +128,54 @@ class TransceiverViewModelTest {
         vm.sendText()
         assertTrue(withTimeout(2_000) { vm.messages.first() }.contains("muted"))
         waitUntil { client.sent.size == 1 }
+    }
+
+    @Test
+    fun failedTransferCanBeSentAgain() = runBlocking {
+        val failed = TransferRecord(
+            id = 1, sessionId = 9, direction = Direction.OUTGOING, status = TransferStatus.FAILED, contentType = ContentType.TEXT,
+            name = "", text = "again", payload = "again".toByteArray(), totalChunks = 1, receivedChunks = 0, fecCorrectedBytes = 0,
+            lossPercent = 0.0, repairRounds = 0, profile = "FAST", createdAt = 0, updatedAt = 0,
+        )
+        assertTrue(Presenters.canResend(failed))
+        assertFalse(Presenters.canResend(failed.copy(status = TransferStatus.DELIVERED)))
+        assertFalse(Presenters.canResend(failed.copy(direction = Direction.INCOMING)))
+
+        vm.resend(failed)
+        assertEquals("Turn the radio on first.", withTimeout(2_000) { vm.messages.first() })
+        client.startListening()
+        vm.onProfileChange(ModemProfile.ROBUST)
+        vm.resend(failed)
+        waitUntil { client.sent.size == 1 }
+        assertEquals("again", client.sent.single().first.asText())
+        assertEquals(ModemProfile.ROBUST, client.sent.single().second.profile)
+    }
+
+    @Test
+    fun oversizedTextIsRefusedAndKept() = runBlocking {
+        client.startListening()
+        vm.onDraftChange("x".repeat(Payload.MAX_BYTES + 1))
+        vm.sendText()
+        assertTrue(withTimeout(2_000) { vm.messages.first() }.startsWith("Too large"))
+        assertTrue(client.sent.isEmpty())
+        assertTrue(vm.compose.value.draft.isNotEmpty())
+    }
+
+    @Test
+    fun savingAnImageAndRadioErrorsAreReported() = runBlocking {
+        vm.saveImage("content://ok", byteArrayOf(1))
+        assertEquals("Image saved.", withTimeout(2_000) { vm.messages.first() })
+        assertEquals(1, codec.saved.size)
+        vm.saveImage("content://full", byteArrayOf(1))
+        assertEquals("Could not save the image.", withTimeout(2_000) { vm.messages.first() })
+        client.errors.emit("no microphone")
+        assertEquals("no microphone", withTimeout(2_000) { vm.messages.first() })
+    }
+
+    @Test
+    fun newDefaultProfileAppliesToTheComposer() {
+        vm.updateSettings { it.copy(defaultProfile = ModemProfile.FAST) }
+        waitUntil { vm.compose.value.profile == ModemProfile.FAST }
     }
 
     @Test

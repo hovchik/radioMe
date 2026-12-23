@@ -23,6 +23,8 @@ interface TransceiverClient {
     val transfers: StateFlow<Map<Int, TransferTelemetry>>
     val events: Flow<LinkEvent>
     val route: StateFlow<RouteInfo?>
+    /** Why turning the radio on failed, ready to show. */
+    val errors: Flow<String>
 
     /** Starts the foreground service. Call while the UI is visible and RECORD_AUDIO is granted. */
     fun startListening()

@@ -6,6 +6,7 @@ import com.radiome.core.dsp.modem.ModemConfig
 import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.dsp.modem.MfskModemEngine
 import com.radiome.core.dsp.modem.PhyHeader
+import com.radiome.core.dsp.modem.RxState
 import com.radiome.core.dsp.sim.ChannelConfig
 import com.radiome.core.dsp.sim.RadioChannelSimulator
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -69,6 +70,20 @@ class ModemLoopbackTest {
             assertTrue(tracker.complete, "gain $gain lost ${tracker.missing}")
             assertArrayEquals(text, tracker.assemble())
         }
+    }
+
+    @Test
+    fun `a burst cut off by the sender ends early and keeps what arrived`() {
+        val engine = MfskModemEngine()
+        val frames = TestSupport.chunk(3, ByteArray(3000) { it.toByte() })
+        val audio = engine.modulate(BurstCodec.encodeFrames(frames, ModemProfile.ROBUST)) // about 5 minutes
+        val cut = audio.copyOf(60 * ModemConfig.SAMPLE_RATE) + FloatArray(10 * ModemConfig.SAMPLE_RATE)
+        val demod = engine.createDemodulator()
+        val burst = demod.process(cut).single()
+        assertEquals(RxState.LISTENING, demod.telemetry.state)
+        val got = BurstCodec.decodeFrames(burst).mapNotNull { it.frame }
+        assertTrue(got.isNotEmpty() && got.size < frames.size)
+        assertEquals(frames.take(got.size), got)
     }
 
     @Test

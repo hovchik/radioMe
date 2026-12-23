@@ -1,6 +1,7 @@
 package com.radiome.core.audio
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -19,15 +20,20 @@ import com.radiome.core.dsp.modem.ModemConfig
 import com.radiome.core.protocol.arq.ArqConfig
 import com.radiome.core.protocol.link.InMemorySessionStore
 import com.radiome.core.protocol.link.LinkController
+import com.radiome.core.protocol.link.LinkEvent
 import com.radiome.core.protocol.link.LinkState
 import com.radiome.core.protocol.link.SessionStore
+import com.radiome.core.protocol.payload.ContentType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,6 +99,10 @@ class TransceiverService : Service() {
     private val _route = MutableStateFlow<AudioRoute?>(null)
     val route: StateFlow<AudioRoute?> = _route.asStateFlow()
 
+    private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Why the radio could not be turned on. */
+    val errors: SharedFlow<String> = _errors.asSharedFlow()
+
     val audioEngine: AndroidAudioEngine? get() = engine
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -103,6 +113,11 @@ class TransceiverService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Radio transceiver", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Shown while RadioMe listens to or transmits over the radio"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(MESSAGE_CHANNEL_ID, "Received messages", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Alerts you to texts and images received while RadioMe is in the background"
             },
         )
     }
@@ -151,12 +166,19 @@ class TransceiverService : Service() {
         val deps = (application as? DependenciesProvider)?.transceiverDependencies() ?: DefaultDependencies
         val ls = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
         val audio = AndroidAudioEngine(this, deps.audioConfig)
+        val opened = runCatching { audio.startCapture() }
+        if (opened.isFailure) {
+            Log.w(TAG, "could not open the microphone", opened.exceptionOrNull())
+            audio.close()
+            _errors.tryEmit("Could not open the microphone. Another app may be using it.")
+            shutDown()
+            return
+        }
         val monitor = AudioRouteMonitor(this)
         monitor.preference = deps.routePreference
         monitor.start()
         audio.preferredInput = monitor.route.value.input
         audio.preferredOutput = monitor.route.value.output
-        audio.startCapture()
         val controller = LinkController(audio, ls, deps.arqConfig, MfskModemEngine(deps.modemConfig), deps.sessionStore)
 
         linkScope = ls
@@ -168,9 +190,15 @@ class TransceiverService : Service() {
         ls.launch {
             deps.onLinkStarted(controller, ls)
             controller.start()
-            _link.value = controller
         }
+        // Set here, not on the link thread, so a stop right after the start cannot be overtaken. onLink() calls
+        // queue behind the block above.
+        _link.value = controller
         ls.launch {
+            controller.events.collect { if (it is LinkEvent.MessageReceived && !isAppVisible()) notifyMessage(it) }
+        }
+        // On the main thread like stopLink(), so no status can be posted after the notification was removed.
+        ls.launch(Dispatchers.Main) {
             controller.state.collect { s ->
                 val text = when (s) {
                     LinkState.LISTENING -> "Listening"
@@ -210,6 +238,36 @@ class TransceiverService : Service() {
         stopSelf()
     }
 
+    /** False with the screen off or another app in front; the foreground service alone does not count as visible. */
+    private fun isAppVisible(): Boolean {
+        val info = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(info)
+        return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    private fun notifyMessage(e: LinkEvent.MessageReceived) {
+        val text = when (e.payload.type) {
+            ContentType.TEXT -> e.payload.asText().take(MESSAGE_PREVIEW_CHARS)
+            ContentType.IMAGE_WEBP -> "Image received"
+            ContentType.BINARY -> "File received"
+        }
+        val n = Notification.Builder(this, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Radio message")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+            .build()
+        // Tagged by session, so each message keeps its own alert.
+        getSystemService(NotificationManager::class.java).notify(MESSAGE_TAG, e.sessionId, n)
+    }
+
+    private fun openAppIntent(): PendingIntent? = launchIntent?.let {
+        PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
     private fun notification(status: String): Notification {
         val stop = PendingIntent.getService(
             this, 1, Intent(this, TransceiverService::class.java).setAction(ACTION_STOP),
@@ -222,9 +280,7 @@ class TransceiverService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
-        launchIntent?.let {
-            builder.setContentIntent(PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        }
+        openAppIntent()?.let(builder::setContentIntent)
         return builder.build()
     }
 
@@ -261,7 +317,10 @@ class TransceiverService : Service() {
 
     companion object {
         private const val TAG = "TransceiverService"
+        private const val MESSAGE_TAG = "message"
+        private const val MESSAGE_PREVIEW_CHARS = 500
         const val CHANNEL_ID = "radiome.transceiver"
+        const val MESSAGE_CHANNEL_ID = "radiome.messages"
         const val NOTIFICATION_ID = 0x5A
         const val ACTION_START = "com.radiome.core.audio.START"
         const val ACTION_STOP = "com.radiome.core.audio.STOP"
