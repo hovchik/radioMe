@@ -66,7 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.radiome.core.protocol.image.ImagePreset
+import com.radiome.core.protocol.link.Callsign
 import com.radiome.core.protocol.link.Direction
+import com.radiome.core.protocol.link.Group
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.data.TransferRecord
 import com.radiome.data.TransferStatus
@@ -84,6 +86,8 @@ import java.util.Date
 class ChatActions(
     val onOpen: (String?) -> Unit,
     val onRead: (String?) -> Unit,
+    val onJoinGroup: (String) -> Unit,
+    val onLeaveGroup: (String) -> Unit,
     val onStartRadio: () -> Unit,
     val onDraftChange: (String) -> Unit,
     val onSendText: () -> Unit,
@@ -97,13 +101,15 @@ class ChatActions(
 )
 
 /**
- * Conversations: a list of stations (plus "All stations"), and for each a thread of message bubbles with a
+ * Conversations: a list of stations and groups (plus "All stations"), and for each a thread of message bubbles with a
  * composer at the bottom. Sending goes through the same compose state as the Radio tab, addressed to the
- * conversation's station.
+ * conversation's station or group.
  */
 @Composable
 fun ChatScreen(
     threads: List<ChatThread>,
+    /** Groups this station is in, as `#NAME`. */
+    groups: List<String>,
     records: List<TransferRecord>,
     transfers: List<TransferCard>,
     queue: List<QueuedItem>,
@@ -142,7 +148,7 @@ fun ChatScreen(
     val waiting = remember(queue, peer) { Chat.queued(queue, peer) }
     val thread = threads.firstOrNull { it.key == current }
     Conversation(
-        peer, thread, messages, transfers, waiting, compose, running, quickMessages, now,
+        peer, inGroup = peer in groups, thread, messages, transfers, waiting, compose, running, quickMessages, now,
         actions, queueActions, fileActions, voiceActions, historyActions,
         onBack = { open = null },
         modifier = modifier,
@@ -165,7 +171,7 @@ private fun ChatList(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (!running) item { RadioOffBanner(actions.onStartRadio) }
-        item { NewChat(onOpen) }
+        item { NewChat(onOpen, actions.onJoinGroup) }
         item {
             SectionTitle(
                 if (unread > 0) tr("Conversations · %d unread", unread) else tr("Conversations"),
@@ -203,20 +209,35 @@ private fun RadioOffBanner(onStart: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun NewChat(onOpen: (String?) -> Unit) {
-    var callsign by rememberSaveable { mutableStateOf("") }
+private fun NewChat(onOpen: (String?) -> Unit, onJoinGroup: (String) -> Unit) {
     SettingsCard(icon = Icons.Filled.Add, title = tr("New conversation"), summary = tr("Type a callsign to write to one station.")) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = callsign,
-                onValueChange = { callsign = it.uppercase().filter { c -> c.isLetterOrDigit() || c == '/' || c == '-' }.take(10) },
-                label = { Text(tr("New chat with (callsign)")) },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = { onOpen(callsign); callsign = "" }, enabled = callsign.isNotBlank()) { Text(tr("Open")) }
+        NameRow(tr("New chat with (callsign)"), tr("Open"), onOpen)
+        NameRow(tr("Group name"), tr("Add group")) { name ->
+            Group.address(name)?.let {
+                onJoinGroup(it)
+                onOpen(it)
+            }
         }
+        HelpText(
+            tr("Everyone who adds the same group name gets its messages. Use A-Z, 0-9, / and -, up to 10 characters."),
+            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun NameRow(label: String, button: String, onDone: (String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = Callsign.normalize(it) },
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Button(onClick = { onDone(name); name = "" }, enabled = name.isNotEmpty()) { Text(button) }
     }
 }
 
@@ -247,6 +268,7 @@ private fun ThreadRow(t: ChatThread, now: Long, onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val line = t.last?.let(Chat::preview) ?: when {
                     t.peer == null -> tr("Messages to and from every station")
+                    Group.isGroup(t.peer) -> tr("No messages yet")
                     else -> tr("Heard on the air, no messages yet")
                 }
                 Text(
@@ -286,6 +308,7 @@ private fun Avatar(peer: String?) {
 @Composable
 private fun Conversation(
     peer: String?,
+    inGroup: Boolean,
     thread: ChatThread?,
     messages: List<TransferRecord>,
     transfers: List<TransferCard>,
@@ -302,6 +325,7 @@ private fun Conversation(
     onBack: () -> Unit,
     modifier: Modifier,
 ) {
+    val group = Group.isGroup(peer)
     val list = rememberLazyListState()
     // Keep the newest message in view and mark it read while the conversation is open.
     // Completing a transfer updates its row in place, so watch the newest update time as well as the count.
@@ -321,13 +345,22 @@ private fun Conversation(
                 Column(Modifier.weight(1f)) {
                     Text(peer ?: tr("All stations"), style = MaterialTheme.typography.titleMedium)
                     Text(
-                        if (peer == null) tr("Everyone on this frequency") else tr("One station"),
+                        when {
+                            peer == null -> tr("Everyone on this frequency")
+                            !group -> tr("One station")
+                            inGroup -> tr("Everyone who added this group")
+                            else -> tr("You left this group and do not get its messages")
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 val heardAt = thread?.lastHeardMs
-                if (heardAt != null) {
+                if (peer != null && group) {
+                    TextButton(onClick = { if (inGroup) actions.onLeaveGroup(peer) else actions.onJoinGroup(peer) }) {
+                        Text(if (inGroup) tr("Leave") else tr("Join"))
+                    }
+                } else if (heardAt != null) {
                     // Heard in the last 15 minutes: likely still in range.
                     StatusPill(tr("Heard %s", Presenters.formatAge(now - heardAt)), if (now - heardAt < 15 * 60_000L) Health.OK else Health.IDLE)
                 } else if (peer != null) {
@@ -348,7 +381,7 @@ private fun Conversation(
                 }
             }
             items(messages, key = { it.id }) { r ->
-                Bubble(r, live[r.sessionId to r.direction], showSender = peer == null, actions, historyActions)
+                Bubble(r, live[r.sessionId to r.direction], showSender = peer == null || group, actions, historyActions)
             }
             items(waiting, key = { "q${it.id}" }) { q -> QueuedBubble(q, actions.onRemoveQueued) }
         }

@@ -9,6 +9,7 @@ import com.radiome.core.protocol.arq.ArqConfig
 import com.radiome.core.protocol.image.ImagePreset
 import com.radiome.core.protocol.image.MaxEdge
 import com.radiome.core.protocol.link.Callsign
+import com.radiome.core.protocol.link.Group
 import com.radiome.core.protocol.link.StationInfo
 import com.radiome.core.protocol.session.TransferOptions
 
@@ -58,6 +59,8 @@ data class RadioSettings(
     val haptics: Boolean = true,
     /** How the radio is keyed: its own VOX, a tone on the right channel, or a USB serial adapter's RTS/DTR. */
     val pttMode: PttMode = PttMode.VOX,
+    /** Group chats this station is in, as `#NAME`. */
+    val groups: List<String> = emptyList(),
 ) {
     fun sanitized(): RadioSettings = copy(
         leadInMs = leadInMs.coerceIn(ModemConfig.MIN_LEAD_IN_MS, ModemConfig.MAX_LEAD_IN_MS),
@@ -70,6 +73,7 @@ data class RadioSettings(
         callsign = Callsign.normalize(callsign),
         beaconIntervalMin = beaconIntervalMin.takeIf { it in BEACON_INTERVALS } ?: 0,
         quickMessages = quickMessages.map { it.trim().take(MAX_QUICK_LENGTH) }.filter { it.isNotEmpty() }.distinct().take(MAX_QUICK_MESSAGES),
+        groups = groups.mapNotNull(Group::address).distinct(),
     )
 
     fun modemConfig(): ModemConfig = ModemConfig(leadInMs = sanitized().leadInMs)
@@ -87,7 +91,7 @@ data class RadioSettings(
 
     val outputGain: Float get() = sanitized().outputGainPercent / 100f
 
-    /** [to] is the addressee's callsign; null or blank sends to every station. */
+    /** [to] is the addressee's callsign or a group (`#NAME`); null or blank sends to every station. */
     fun transferOptions(profile: ModemProfile = defaultProfile, to: String? = null): TransferOptions = sanitized().let {
         val dest = to?.let(Callsign::normalize)?.ifEmpty { null }
         TransferOptions(
@@ -96,6 +100,7 @@ data class RadioSettings(
             parityRatio = it.parityPercent?.let { p -> p / 100.0 },
             interleaveDepth = it.interleaveDepth,
             station = when {
+                dest != null && Group.isGroup(to.trim()) -> StationInfo(it.callsign, dest, broadcast = true)
                 dest == null && it.groupMode -> StationInfo(it.callsign, null, broadcast = true)
                 it.callsign.isEmpty() && dest == null -> null
                 else -> StationInfo(it.callsign, dest)

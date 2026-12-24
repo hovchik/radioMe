@@ -16,6 +16,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import com.radiome.core.audio.RouteMode
 import com.radiome.core.protocol.link.Direction
 import com.radiome.core.protocol.link.LinkState
@@ -60,7 +61,8 @@ class ScreensRedesignTest {
     private val fileActions = FileActions({}, {}, {}, {})
     private val voiceActions = VoiceActions({}, {}, {}, {}, {}, {})
     private val historyActions = HistoryActions(onDelete = {}, onPlayVoice = {}, onShareLog = {}, onSaveLog = {}, onSave = {}, onSaveToGallery = {})
-    private val chatActions = ChatActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+    private val joined = mutableListOf<String>()
+    private val chatActions = ChatActions({}, {}, { joined += it }, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
 
     private fun record(
         id: Long,
@@ -176,7 +178,7 @@ class ScreensRedesignTest {
         )
         show {
             ChatScreen(
-                threads = threads, records = records, transfers = emptyList(), queue = emptyList(), compose = ComposeUi(),
+                threads = threads, groups = emptyList(), records = records, transfers = emptyList(), queue = emptyList(), compose = ComposeUi(),
                 running = false, quickMessages = listOf("Copy that"), now = now, actions = chatActions, queueActions = queueActions,
                 fileActions = fileActions, voiceActions = voiceActions, historyActions = historyActions,
             )
@@ -186,5 +188,25 @@ class ScreensRedesignTest {
         compose.onNodeWithText("K1ABC").performClick()
         compose.waitForIdle()
         snap("chat_2_conversation")
+    }
+
+    @Test
+    fun groupIsAddedAndItsMessagesShowTheSender() {
+        val inGroup = records.map { if (it.direction == Direction.INCOMING) it.copy(group = "#TEAM1") else it.copy(peer = "#TEAM1") }
+        show {
+            ChatScreen(
+                threads = listOf(ChatThread(null, null, 0)), groups = listOf("#TEAM1"), records = inGroup, transfers = emptyList(),
+                queue = emptyList(), compose = ComposeUi(), running = true, quickMessages = emptyList(), now = now, actions = chatActions,
+                queueActions = queueActions, fileActions = fileActions, voiceActions = voiceActions, historyActions = historyActions,
+            )
+        }
+        compose.onNodeWithText("Group name").performTextInput("team1")
+        snap("chat_3_new_group")
+        compose.onNodeWithText("Add group").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("#TEAM1"), joined)
+        compose.onNodeWithText("Everyone who added this group").assertExists()
+        compose.onAllNodesWithText("K1ABC").onFirst().assertExists()
+        snap("chat_4_group")
     }
 }

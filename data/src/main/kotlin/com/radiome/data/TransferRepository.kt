@@ -43,13 +43,15 @@ data class TransferRecord(
     val profile: String?,
     val createdAt: Long,
     val updatedAt: Long,
-    /** Sender of an incoming transfer, addressee of an outgoing one; null = unknown or all stations. */
+    /** Sender of an incoming transfer, addressee of an outgoing one (`#NAME` = a group); null = unknown or all stations. */
     val peer: String? = null,
     val encrypted: Boolean = false,
     /** Callsigns that confirmed an outgoing transfer. */
     val deliveredTo: List<String> = emptyList(),
     /** Incoming: addressed to every station, not to us. */
     val broadcast: Boolean = false,
+    /** Incoming: the group it was sent to (`#NAME`), or null. */
+    val group: String? = null,
 )
 
 /**
@@ -112,7 +114,7 @@ class TransferRepository(
 
     /**
      * [unreadable]: it came encrypted and could not be opened; [payload] is then the sealed envelope.
-     * [broadcast]: the sender addressed it to every station.
+     * [broadcast]: the sender addressed it to every station. [group]: the group it was sent to.
      */
     fun markReceived(
         sessionId: Int,
@@ -121,9 +123,11 @@ class TransferRepository(
         encrypted: Boolean = false,
         unreadable: String? = null,
         broadcast: Boolean = false,
+        group: String? = null,
     ) = updateLatest(sessionId, Direction.INCOMING) {
         it.copy(
             broadcast = broadcast,
+            groupName = group,
             peer = from ?: it.peer,
             encrypted = encrypted,
             status = TransferStatus.COMPLETE.name,
@@ -146,6 +150,7 @@ class TransferRepository(
             peer = if (t.direction == Direction.INCOMING) t.peer ?: it.peer else it.peer,
             // Known from the sender's STATION frame, so a broadcast shows in "All stations" while it still arrives.
             broadcast = if (t.direction == Direction.INCOMING && t.peer != null) t.broadcast else it.broadcast,
+            groupName = if (t.direction == Direction.INCOMING) t.group ?: it.groupName else it.groupName,
             totalChunks = if (t.totalChunks > 0) t.totalChunks else it.totalChunks,
             receivedChunks = if (t.direction == Direction.INCOMING) t.receivedChunks else it.receivedChunks,
             fecCorrectedBytes = t.fecCorrectedBytes,
@@ -204,4 +209,5 @@ internal fun TransferEntity.toRecord() = TransferRecord(
     encrypted = encrypted,
     deliveredTo = deliveredTo?.split(",")?.filter { it.isNotEmpty() }.orEmpty(),
     broadcast = broadcast,
+    group = groupName,
 )

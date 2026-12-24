@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.radiome.feature.transceiver.Chat
 import com.radiome.feature.transceiver.History
 import com.radiome.feature.transceiver.i18n.tr
 import com.radiome.feature.transceiver.link.Repeat
@@ -85,7 +86,7 @@ fun NewScheduleDialog(
                 } else {
                     OutlinedTextField(
                         value = to,
-                        onValueChange = { to = it.uppercase().take(10) },
+                        onValueChange = { to = Chat.typedAddress(it) },
                         label = { Text(tr("To (callsign)")) },
                         placeholder = { Text(tr("All stations")) },
                         singleLine = true,

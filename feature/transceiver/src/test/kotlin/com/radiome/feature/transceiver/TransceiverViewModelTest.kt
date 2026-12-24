@@ -108,6 +108,26 @@ class TransceiverViewModelTest {
     }
 
     @Test
+    fun groupsAreJoinedWrittenToResentAndLeft() = runBlocking {
+        client.startListening()
+        vm.joinGroup("#TEAM1")
+        waitUntil { client.lastGroups == setOf("#TEAM1") }
+        vm.openChat("#TEAM1")
+        assertEquals("#TEAM1", vm.compose.value.to)
+        vm.sendQuickMessage("OK")
+        waitUntil { client.sent.size == 1 }
+        assertEquals("#TEAM1", client.sent[0].second.station?.address)
+
+        vm.resend(failed(7, "again", at = 0, peer = "#TEAM1"))
+        waitUntil { client.sent.size == 2 }
+        assertEquals("#TEAM1", client.sent[1].second.station?.address)
+
+        waitUntil { vm.settings.value.groups == listOf("#TEAM1") }
+        vm.leaveGroup("#TEAM1")
+        waitUntil { client.lastGroups.isEmpty() && vm.settings.value.groups.isEmpty() }
+    }
+
+    @Test
     fun pickedImageIsPreparedResizedAndSentUncompressed() = runBlocking {
         client.startListening()
         vm.onImagePicked("content://media/picked/1")

@@ -204,6 +204,50 @@ class RoomStoreTest {
     }
 
     @Test
+    fun incomingForAGroupKeepsItsSenderAndGroup() = runBlocking {
+        val repo = TransferRepository(db) { clock }
+        val store = RoomSessionStore(db) { clock }
+        val tracker = ChunkTracker(45)
+        Packetizer.packetize(image, 45).allFrames().forEach { tracker.accept(it, CodewordStatus.OK, 0) }
+        store.save(tracker.snapshot(0))
+        repo.markReceived(45, image, from = "EK1A", group = "#TEAM1")
+        val row = repo.observeHistory().first().single()
+        assertEquals("EK1A", row.peer)
+        assertEquals("#TEAM1", row.group)
+        assertFalse(row.broadcast)
+    }
+
+    @Test
+    fun version5DatabaseKeepsItsHistory() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        RadioDatabase.create(context).run {
+            openHelper.writableDatabase
+            close()
+        }
+        // Turn the fresh file back into version 5: the same tables without the new column.
+        android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("radiome.db").path, null, 0).use { old ->
+            val create = old.rawQuery("SELECT sql FROM sqlite_master WHERE name = 'transfers'", null).use { it.moveToFirst(); it.getString(0) }
+            val v5 = create.replace(", `groupName` TEXT", "")
+            assertTrue(v5 != create)
+            old.execSQL("DROP TABLE transfers")
+            old.execSQL(v5)
+            old.execSQL("CREATE INDEX `index_transfers_sessionId_direction` ON `transfers` (`sessionId`, `direction`)")
+            old.execSQL("CREATE INDEX `index_transfers_updatedAt` ON `transfers` (`updatedAt`)")
+            old.execSQL(
+                "INSERT INTO transfers (sessionId, direction, status, name, text, totalChunks, receivedChunks, fecCorrectedBytes, " +
+                    "lossPercent, repairRounds, createdAt, updatedAt, peer) VALUES (1, 'INCOMING', 'COMPLETE', '', 'hi', 1, 1, 0, 0, 0, 1, 1, 'EK1A')",
+            )
+            old.version = 5
+        }
+        val migrated = RadioDatabase.create(context)
+        val row = runBlocking { TransferRepository(migrated).observeHistory().first().single() }
+        migrated.close()
+        assertEquals("hi", row.text)
+        assertEquals("EK1A", row.peer)
+        assertNull(row.group)
+    }
+
+    @Test
     fun encryptedIncomingIsMarkedAndUnreadableOnesSaySo() = runBlocking {
         val repo = TransferRepository(db) { clock }
         val store = RoomSessionStore(db) { clock }

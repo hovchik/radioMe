@@ -52,6 +52,7 @@ class RadioMeApp : Application(), TransceiverService.DependenciesProvider {
             override val launchIntent: Intent = launch
             override val routePreference: RoutePreference = s.routePreference
             override val callsign: String = s.callsign
+            override val groups: Set<String> = s.groups.toSet()
             override val groupKey: ByteArray? = keys.current()?.encoded()
 
             override fun onLinkStarted(link: LinkController, scope: CoroutineScope) {

@@ -62,6 +62,8 @@ data class TransferTelemetry(
     val preview: ImagePreview? = null,
     /** Incoming: the sender's STATION frame addressed it to every station. */
     val broadcast: Boolean = false,
+    /** Incoming: the group it was sent to ([Group.address]). */
+    val group: String? = null,
 )
 
 sealed interface LinkEvent {
@@ -74,7 +76,7 @@ sealed interface LinkEvent {
     data class Transmitted(override val sessionId: Int, val chunks: List<Int>, val profile: ModemProfile, val kind: Kind) : LinkEvent {
         enum class Kind { INITIAL, REPAIR, POLL }
     }
-    /** [from] and [to] come from the sender's STATION frame (null when it sent none; [to] null = all stations). */
+    /** [from] and [to] come from the sender's STATION frame (null when it sent none; [to] null = all stations, `#NAME` = a group). */
     data class MessageReceived(
         override val sessionId: Int,
         val payload: Payload,
@@ -84,7 +86,10 @@ sealed interface LinkEvent {
         val encrypted: Boolean = false,
         /** Why an encrypted message could not be opened (no key, another group's key, failed check). */
         val unreadable: String? = null,
-    ) : LinkEvent
+    ) : LinkEvent {
+        /** The group it was sent to, or null. */
+        val group: String? get() = to?.takeIf(Group::isGroup)
+    }
     data class AckSent(override val sessionId: Int) : LinkEvent
     /** A broadcast receiver confirmed; the session stays open for the others. */
     data class AckReceived(override val sessionId: Int, val by: String?) : LinkEvent

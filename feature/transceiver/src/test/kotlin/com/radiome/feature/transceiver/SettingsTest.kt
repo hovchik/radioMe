@@ -67,10 +67,12 @@ class SettingsTest {
                 leadInMs = 950, parityPercent = 40, defaultProfile = ModemProfile.ROBUST, imageMaxEdge = MaxEdge.PX_128, autoNack = false,
                 callsign = "ek1a/p", quickMessages = listOf("Copy", " ", "At the hut"), imageProgressive = false,
                 showWaterfall = false, largeText = true, haptics = false,
+                groups = listOf("team1", "#", "#TEAM1", "Hike"),
             )
         }
         assertEquals("EK1A/P", saved.callsign)
         assertEquals(listOf("Copy", "At the hut"), saved.quickMessages)
+        assertEquals(listOf("#TEAM1", "#HIKE"), saved.groups)
         assertEquals(950, saved.leadInMs)
         val loaded = repo.load()
         assertEquals(saved, loaded)
@@ -93,6 +95,10 @@ class SettingsTest {
         assertEquals("EK1A", o.station!!.source)
         assertEquals("EK2B", o.station!!.destination)
         assertNull(RadioSettings(callsign = "EK1A").transferOptions(to = " ").station!!.destination)
+        // A group is always a broadcast to its name, whatever the setting for messages to all.
+        val g = RadioSettings(callsign = "EK1A", groupMode = false).transferOptions(to = "#team1").station!!
+        assertEquals("TEAM1", g.destination)
+        assertTrue(g.broadcast)
         assertTrue(RadioSettings().imagePreset().progressive)
     }
 }

@@ -552,5 +552,12 @@ internal object Armenian {
         "Up to 30 seconds" to "Մինչև 30 վայրկյան",
         "Waiting" to "Սպասում",
         "Which speed gets through to the other station" to "Որ արագությունն է հասնում մյուս կայանին",
+        "Group name" to "Խմբի անուն",
+        "Add group" to "Ավելացնել խումբ",
+        "Everyone who adds the same group name gets its messages. Use A-Z, 0-9, / and -, up to 10 characters." to "Խմբի հաղորդագրությունները ստանում են բոլոր նրանք, ովքեր ավելացրել են նույն անունը։ Օգտագործեք A-Z, 0-9, / և -, մինչև 10 նիշ։",
+        "Everyone who added this group" to "Բոլորը, ովքեր ավելացրել են այս խումբը",
+        "You left this group and do not get its messages" to "Դուք լքել եք այս խումբը և չեք ստանում դրա հաղորդագրությունները",
+        "Leave" to "Լքել",
+        "Join" to "Միանալ",
     )
 }

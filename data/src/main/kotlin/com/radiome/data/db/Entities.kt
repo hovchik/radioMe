@@ -36,7 +36,7 @@ data class TransferEntity(
     val profile: String?,
     val createdAt: Long,
     val updatedAt: Long,
-    /** The other station's callsign: who sent an incoming transfer, who an outgoing one is for (null = all). */
+    /** The other station's callsign: who sent an incoming transfer, who an outgoing one is for (null = all, `#NAME` = a group). */
     val peer: String? = null,
     /** It travelled sealed with the group key. */
     @ColumnInfo(defaultValue = "0") val encrypted: Boolean = false,
@@ -44,6 +44,8 @@ data class TransferEntity(
     val deliveredTo: String? = null,
     /** Incoming: the sender addressed it to every station rather than to us. */
     @ColumnInfo(defaultValue = "0") val broadcast: Boolean = false,
+    /** Incoming: the group it was sent to (`#NAME`), or null. */
+    val groupName: String? = null,
 )
 
 /** A received chunk of an incoming transfer. */

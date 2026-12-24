@@ -12,6 +12,7 @@ import com.radiome.core.protocol.link.Callsign
 import com.radiome.core.protocol.link.LinkTest
 import com.radiome.core.protocol.link.LinkTestReport
 import com.radiome.core.protocol.link.ProbeResult
+import com.radiome.core.protocol.link.Group
 import com.radiome.core.protocol.link.StationInfo
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.Payload
@@ -36,7 +37,7 @@ class FeatureUnitTest {
         assertEquals("EK1A/P", Callsign.normalize("  ek1a/p "))
         assertEquals("ABCDEFGHIJ", Callsign.normalize("abcdefghijklmn"))
         assertEquals("R2D2", Callsign.normalize("r2 d2!"))
-        val info = StationInfo("EK1A", "EK2B", broadcast = true)
+        val info = StationInfo("EK1A", "EK2B")
         assertEquals(info, StationInfo.decode(info.encode()))
         val all = StationInfo("EK1A")
         assertEquals(all, StationInfo.decode(all.encode()))
@@ -45,6 +46,18 @@ class FeatureUnitTest {
         assertFalse(info.isFor("EK3C"))
         assertFalse(info.isFor(""))
         assertNull(StationInfo.decode(byteArrayOf(0, 20)))
+    }
+
+    @Test
+    fun `a broadcast with a destination is for the members of that group`() {
+        val info = StationInfo.decode(StationInfo("EK1A", "team1", broadcast = true).encode())!!
+        assertEquals("#TEAM1", info.address)
+        assertTrue(info.isFor("EK2B", setOf("#TEAM1")))
+        assertFalse(info.isFor("EK2B", setOf("#TEAM2")))
+        assertFalse(info.isFor("TEAM1"), "a callsign that equals the group's name is not a member")
+        assertEquals("TEAM1", StationInfo("EK1A", "TEAM1").address)
+        assertEquals("#TEAM1", Group.address(" #team1 "))
+        assertNull(Group.address("#"))
     }
 
     @Test

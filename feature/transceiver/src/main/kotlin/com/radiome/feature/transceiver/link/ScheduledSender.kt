@@ -50,7 +50,7 @@ data class ScheduledMessage(
     val id: Long,
     val label: String,
     val payload: Payload?,
-    /** Addressee callsign; blank goes to every station. */
+    /** Addressee callsign or group (`#NAME`); blank goes to every station. */
     val to: String,
     /** Null picks the default profile (or Auto speed's) when it goes out. */
     val profile: ModemProfile?,

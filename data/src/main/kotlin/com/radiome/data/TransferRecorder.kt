@@ -26,7 +26,7 @@ class TransferRecorder(
     fun send(payload: Payload, options: TransferOptions = TransferOptions()): Int {
         val sid = link.send(payload, options)
         val chunks = link.transfers.value[sid]?.totalChunks ?: 0
-        repository.recordOutgoing(sid, payload, chunks, options.profile.name, options.station?.destination, options.encrypt)
+        repository.recordOutgoing(sid, payload, chunks, options.profile.name, options.station?.address, options.encrypt)
         if (payload.type == ContentType.POSITION) Position.decode(payload.bytes)?.let { positions?.addOwn(link.callsign, it) }
         return sid
     }
@@ -36,7 +36,7 @@ class TransferRecorder(
             link.events.collect { e ->
                 when (e) {
                     is LinkEvent.MessageReceived -> {
-                        repository.markReceived(e.sessionId, e.payload, e.from, e.encrypted, e.unreadable, broadcast = e.to.isNullOrBlank())
+                        repository.markReceived(e.sessionId, e.payload, e.from, e.encrypted, e.unreadable, broadcast = e.to.isNullOrBlank(), group = e.group)
                         // Only positions that were sealed with our group key, from an identified station, go on the map.
                         if (e.payload.type == ContentType.POSITION && e.encrypted && e.unreadable == null && e.from != null) {
                             Position.decode(e.payload.bytes)?.let { positions?.addReceived(e.from!!, it, link.transfers.value[e.sessionId]?.snrDb) }

@@ -324,7 +324,7 @@ private fun HistoryRow(r: TransferRecord, actions: HistoryActions, resent: Boole
                 Column(Modifier.weight(1f)) {
                     val dir = if (r.direction == Direction.OUTGOING) tr("Sent") else tr("Received")
                     val who = when (r.direction) {
-                        Direction.INCOMING -> r.peer?.let { tr(" from %s", it) } ?: ""
+                        Direction.INCOMING -> r.peer?.let { tr(" from %s", it) } .orEmpty() + r.group?.let { " · $it" }.orEmpty()
                         Direction.OUTGOING -> r.peer?.let { tr(" to %s", it) } ?: ""
                     }
                     Text("$dir$who", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

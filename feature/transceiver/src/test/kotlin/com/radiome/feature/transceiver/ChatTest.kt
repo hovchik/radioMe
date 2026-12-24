@@ -84,6 +84,28 @@ class ChatTest {
     }
 
     @Test
+    fun groupMessagesShareOneConversation() {
+        val records = listOf(
+            rec(1, Direction.OUTGOING, "#TEAM1", 100),
+            rec(2, Direction.INCOMING, "EK2B", 200).copy(group = "#TEAM1"),
+            rec(3, Direction.INCOMING, "EK3C", 300).copy(group = "#TEAM1"),
+            rec(4, Direction.INCOMING, "EK2B", 400),
+        )
+        assertEquals(listOf(1L, 2L, 3L), Chat.messages(records, "#TEAM1").map { it.id })
+        assertEquals(listOf(4L), Chat.messages(records, "EK2B").map { it.id })
+        // A group shows up before its first message, and stays for its history after leaving it.
+        val threads = Chat.threads(records, emptyList(), emptyMap(), 0, groups = listOf("#NEW"))
+        assertEquals(listOf(null, "EK2B", "#TEAM1", "#NEW"), threads.map { it.peer })
+        assertEquals(2, threads[2].unread)
+
+        val q = QueuedItem(1, "q", Payload.text("q"), TransferOptions(station = StationInfo("EK1A", "TEAM1", broadcast = true)), false)
+        assertEquals(listOf(q), Chat.queued(listOf(q), "#TEAM1"))
+        assertTrue(Chat.queued(listOf(q), "TEAM1").isEmpty())
+        assertEquals("#ABCDEFGHIJ", Chat.typedAddress("#abcdefghijk"))
+        assertEquals("ABCDEFGHIJ", Chat.typedAddress("abcdefghijk"))
+    }
+
+    @Test
     fun previewsAndReceipts() {
         assertEquals("You: hi", Chat.preview(rec(1, Direction.OUTGOING, "EK2B", 0, text = "hi")))
         assertEquals("Picture", Chat.preview(rec(2, Direction.INCOMING, "EK2B", 0, type = ContentType.IMAGE_WEBP)))
