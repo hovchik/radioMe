@@ -17,9 +17,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import com.radiome.core.protocol.payload.CompressionMode
 import com.radiome.core.protocol.payload.ContentType
+import com.radiome.core.protocol.crypto.SecureEnvelope
 import com.radiome.core.protocol.payload.Files
 import com.radiome.core.protocol.session.SessionHeader
 import com.radiome.feature.transceiver.share.HistoryExport
+import com.radiome.feature.transceiver.ui.displayImageBytes
 import com.radiome.feature.transceiver.voice.VoiceNotes
 import com.radiome.core.protocol.payload.VoiceNote
 import com.radiome.core.protocol.payload.Payload
@@ -231,7 +233,7 @@ class TransceiverViewModel @Inject constructor(
             note != null -> tr("Voice note %d s", seconds(note.durationMs())) to note.toPayload()
             c.image != null && image != null && !c.image.busy ->
                 "Image ${image.width}x${image.height}, ${Presenters.formatBytes(image.sizeBytes)}" to image.payload
-            c.image == null && c.draft.isNotBlank() -> c.draft.take(40) to Payload.text(c.draft)
+            c.image == null && c.draft.isNotBlank() && fitsOnAir(c.draft) -> c.draft.take(40) to Payload.text(c.draft)
             else -> return
         }
         when {
@@ -246,7 +248,7 @@ class TransceiverViewModel @Inject constructor(
 
     /** A text written in the History tab's schedule dialog. */
     fun scheduleText(text: String, to: String, at: Long, repeat: Repeat) {
-        if (text.isBlank() || !encryptionReady()) return
+        if (text.isBlank() || !encryptionReady() || !fitsOnAir(text)) return
         val c = _compose.value
         scheduler.add(text.take(40), Payload.text(text), to, if (c.auto) null else c.profile, at, repeat)
         _messages.trySend(scheduledNotice(at, repeat))
@@ -346,7 +348,7 @@ class TransceiverViewModel @Inject constructor(
 
     fun queueText() {
         val c = _compose.value
-        if (c.draft.isBlank() || !encryptionReady()) return
+        if (c.draft.isBlank() || !encryptionReady() || !fitsOnAir(c.draft)) return
         enqueue(c.draft.take(40), Payload.text(c.draft), settings.value.transferOptions(c.profile, c.to), c.auto)
         _compose.update { it.copy(draft = "", textEstimate = null) }
     }
@@ -542,6 +544,14 @@ class TransceiverViewModel @Inject constructor(
         return true
     }
 
+    /** False (with a notice) when [text] is longer than one transfer, or one encrypted envelope, can carry. */
+    private fun fitsOnAir(text: String): Boolean {
+        val limit = if (settings.value.encryptMessages) SecureEnvelope.MAX_DATA_BYTES else Payload.MAX_BYTES
+        if (Payload.text(text).bytes.size <= limit) return true
+        _messages.trySend(tr("Too large to send: the limit is %s.", Presenters.formatBytes(limit)))
+        return false
+    }
+
     fun startListening() = client.startListening()
 
     fun stopListening() {
@@ -619,7 +629,7 @@ class TransceiverViewModel @Inject constructor(
 
     fun sendText() {
         val c = _compose.value
-        if (c.draft.isBlank() || c.sending || !encryptionReady()) return
+        if (c.draft.isBlank() || c.sending || !encryptionReady() || !fitsOnAir(c.draft)) return
         viewModelScope.launch {
             _compose.update { it.copy(sending = true) }
             warnIfMuted()
@@ -723,6 +733,17 @@ class TransceiverViewModel @Inject constructor(
 
     /** The whole history as plain text, for sharing or saving. */
     fun historyText(): String = HistoryExport.text(historyItems.value)
+
+    /**
+     * What to write for record [id], or for the whole history when it is [SAVE_LOG]. Reads the stored history: if the
+     * app was killed behind the system's file dialog, [historyItems] is still empty when the dialog returns.
+     */
+    suspend fun bytesToSave(id: Long): ByteArray? {
+        val records = history.observe().first()
+        if (id == SAVE_LOG) return HistoryExport.text(records).toByteArray(Charsets.UTF_8)
+        val r = records.firstOrNull { it.id == id } ?: return null
+        return r.payload?.let { displayImageBytes(r.contentType, it) }
+    }
 
     val pttDevice: StateFlow<String?> get() = client.pttDevice
 
@@ -910,7 +931,12 @@ class TransceiverViewModel @Inject constructor(
             client.applyLive(new.routePreference, new.outputGain)
             if (new.callsign != old.callsign) client.setCallsign(new.callsign)
             if (client.running.value && new.needsLinkRestart(old)) _restartPending.value = true
-            _compose.update { it.copy(textEstimate = estimate(it.draft, it.profile)) }
+            _compose.update {
+                val profile = if (new.defaultProfile != old.defaultProfile && !it.auto) new.defaultProfile else it.profile
+                it.copy(profile = profile, textEstimate = Presenters.textEstimate(it.draft, new.transferOptions(profile), airtime))
+            }
+            // The air time shown for a picked image depends on the same options.
+            if (new.transferOptions() != old.transferOptions()) prepareImage()
         }
     }
 
@@ -922,6 +948,7 @@ class TransceiverViewModel @Inject constructor(
     fun deleteHistory(id: Long) = viewModelScope.launch { history.delete(id) }
 
     init {
+        viewModelScope.launch { client.errors.collect { _messages.trySend(tr(it)) } }
         viewModelScope.launch {
             client.events.collect { e ->
                 onLinkEvent(e)
@@ -943,10 +970,12 @@ class TransceiverViewModel @Inject constructor(
         viewModelScope.launch { scheduler.notices.collect { _messages.trySend(it) } }
     }
 
-    private companion object {
-        const val TICK_MS = 2_000L
-        const val RECORD_TICK_MS = 250L
-        const val QUEUE_ITEM_TIMEOUT_MS = 30 * 60_000L
-        const val MUTED = "Media volume is muted, so the radio will hear nothing. Turn it up to about 70%."
+    companion object {
+        /** Stands for the whole history in [bytesToSave]; record ids start at 1. */
+        const val SAVE_LOG = -1L
+        private const val TICK_MS = 2_000L
+        private const val RECORD_TICK_MS = 250L
+        private const val QUEUE_ITEM_TIMEOUT_MS = 30 * 60_000L
+        private const val MUTED = "Media volume is muted, so the radio will hear nothing. Turn it up to about 70%."
     }
 }

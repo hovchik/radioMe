@@ -36,6 +36,9 @@ class Payload(val type: ContentType, val bytes: ByteArray, val name: String = ""
     override fun toString(): String = "Payload($type, ${bytes.size} bytes, name='$name')"
 
     companion object {
+        /** Largest payload sent or accepted. Lengths arrive over the air, so they must be bounded before allocating. */
+        const val MAX_BYTES = 512 * 1024
+
         fun text(text: String): Payload = Payload(ContentType.TEXT, text.toByteArray(Charsets.UTF_8))
     }
 }

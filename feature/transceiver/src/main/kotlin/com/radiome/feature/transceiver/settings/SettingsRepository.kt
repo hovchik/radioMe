@@ -10,12 +10,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
@@ -30,7 +29,8 @@ class SettingsRepository(
         .map { it.toSettings() }
 
     /** Latest settings; starts at the defaults until the file has been read. */
-    val settings: StateFlow<RadioSettings> = settingsFlow.stateIn(scope, SharingStarted.Eagerly, RadioSettings())
+    val settings: StateFlow<RadioSettings> get() = _settings
+    private val _settings = MutableStateFlow(RadioSettings())
 
     suspend fun load(): RadioSettings = settingsFlow.first()
 
@@ -38,12 +38,17 @@ class SettingsRepository(
      * For callers that must answer synchronously (the service asks for its dependencies on the main thread). Reads
      * the file only if the eager load has not finished yet, which is a few milliseconds after process start.
      */
-    fun current(): RadioSettings = if (loaded) settings.value else runBlocking { load() }.also { loaded = true }
+    fun current(): RadioSettings = if (loaded) settings.value else runBlocking { load() }
 
     @Volatile private var loaded = false
 
     init {
-        scope.launch { settingsFlow.first(); loaded = true }
+        scope.launch {
+            settingsFlow.collect {
+                _settings.value = it
+                loaded = true
+            }
+        }
     }
 
     suspend fun update(change: (RadioSettings) -> RadioSettings): RadioSettings {

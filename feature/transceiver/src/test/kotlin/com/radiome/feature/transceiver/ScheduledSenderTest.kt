@@ -1,6 +1,5 @@
 package com.radiome.feature.transceiver
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.Payload
@@ -41,8 +40,7 @@ class ScheduledSenderTest {
     @Before
     fun setUp() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val file = tmp.newFolder().resolve("s.preferences_pb")
-        settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }), scope)
+        settings = SettingsRepository(MemoryPreferences(), scope)
         val beacon = PositionBeacon(client, settings, keys, location, scope)
         sender = ScheduledSender(client, settings, keys, beacon, store, scope)
     }

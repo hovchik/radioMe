@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -136,7 +137,10 @@ class AudioRouteMonitor(context: Context) {
         return AudioRoute(choice.mode, label(input), label(output), input, output, choice.cableMissing)
     }
 
-    private fun desc(d: AudioDeviceInfo) = DeviceDesc(d.id, d.type, d.productName?.toString().orEmpty(), d.address.orEmpty())
+    private fun desc(d: AudioDeviceInfo): DeviceDesc {
+        val address = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) d.address else ""
+        return DeviceDesc(d.id, d.type, d.productName?.toString().orEmpty(), address)
+    }
 
     private fun label(d: AudioDeviceInfo?): String = d?.productName?.toString()?.takeIf { it.isNotBlank() } ?: "System default"
 }

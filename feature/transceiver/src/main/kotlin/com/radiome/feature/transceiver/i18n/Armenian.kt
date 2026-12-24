@@ -194,6 +194,8 @@ internal object Armenian {
         "Open settings" to "Բացել կարգավորումները",
         "Revoke" to "Չեղարկել թույլտվությունը",
         "Revoke and close" to "Չեղարկել և փակել",
+        "Could not open the microphone. Another app may be using it." to "Չհաջողվեց բացել խոսափողը։ Հնարավոր է՝ այն օգտագործում է մեկ այլ հավելված։",
+        "Too large to send: the limit is %s." to "Չափազանց մեծ է ուղարկելու համար․ սահմանը %s է։",
         "Turn the radio on first." to "Նախ միացրեք ռադիոն։",
         "Queued. It goes out when the radio is on." to "Հերթում է։ Կուղարկվի, երբ ռադիոն միանա։",
         "No report came back. Is the other station listening?" to "Հաշվետվություն չստացվեց։ Մյուս կայանը լսո՞ւմ է։",

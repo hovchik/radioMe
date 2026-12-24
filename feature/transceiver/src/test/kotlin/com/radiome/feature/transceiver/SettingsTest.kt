@@ -1,6 +1,5 @@
 package com.radiome.feature.transceiver
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.radiome.core.audio.RoutePreference
 import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.protocol.image.MaxEdge
@@ -15,13 +14,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 class SettingsTest {
-    @get:Rule val tmp = TemporaryFolder()
-
     @Test
     fun outOfRangeValuesAreClampedAndMapped() {
         val s = RadioSettings(
@@ -63,9 +58,8 @@ class SettingsTest {
 
     @Test
     fun dataStoreRoundTrip() = runBlocking {
-        val file = tmp.newFolder().resolve("s.preferences_pb")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val repo = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }), scope)
+        val repo = SettingsRepository(MemoryPreferences(), scope)
         assertEquals(RadioSettings(), repo.load())
 
         val saved = repo.update {

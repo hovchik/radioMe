@@ -24,6 +24,8 @@ data class ReceiverSnapshot(
     val repairedChunks: Set<Int>,
     val fecCorrectedBytes: Int,
     val repairRounds: Int,
+    /** The payload was already handed to the user. */
+    val delivered: Boolean = false,
 )
 
 /**

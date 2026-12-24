@@ -16,7 +16,6 @@ import com.radiome.core.protocol.arq.ArqConfig
 import com.radiome.core.protocol.arq.ReceiverAction
 import com.radiome.core.protocol.arq.ReceiverSession
 import com.radiome.core.protocol.arq.SenderAction
-import com.radiome.core.protocol.arq.SenderPhase
 import com.radiome.core.protocol.arq.SenderSession
 import com.radiome.core.protocol.arq.controlOptions
 import com.radiome.core.protocol.crypto.GroupKey
@@ -269,10 +268,10 @@ class LinkController(
 
     private suspend fun txLoop() {
         for (job in txQueue) {
-            if (senders[job.sessionId]?.phase == SenderPhase.CANCELLED) continue
+            if (senders[job.sessionId]?.finished == true) continue
             _state.first { it == LinkState.LISTENING }
-            // cancel() may have been called while we waited for the channel.
-            if (senders[job.sessionId]?.phase == SenderPhase.CANCELLED) continue
+            // While we waited for the channel, cancel() may have been called or the ACK may have arrived.
+            if (senders[job.sessionId]?.finished == true) continue
             transmitting = true
             currentTxSession = job.sessionId
             _state.value = LinkState.TRANSMITTING

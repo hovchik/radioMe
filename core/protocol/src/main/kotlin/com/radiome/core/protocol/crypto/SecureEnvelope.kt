@@ -30,6 +30,8 @@ object SecureEnvelope {
     const val HEADER_BYTES = 3 + NONCE_BYTES
     const val OVERHEAD = HEADER_BYTES + TAG_BYTES
     const val PAD_TO = 16
+    /** The data length field has 16 bits. */
+    const val MAX_DATA_BYTES = 0xFFFF
     private val random = SecureRandom()
 
     sealed interface Opened {
@@ -44,7 +46,7 @@ object SecureEnvelope {
     fun seal(payload: Payload, key: GroupKey, senderCallsign: String): Payload {
         require(payload.type != ContentType.ENCRYPTED) { "already encrypted" }
         val name = payload.name.toByteArray(Charsets.UTF_8).let { if (it.size > 255) it.copyOf(255) else it }
-        require(payload.bytes.size <= 0xFFFF) { "payload too large to encrypt" }
+        require(payload.bytes.size <= MAX_DATA_BYTES) { "payload too large to encrypt" }
         val body = 1 + 1 + name.size + 2 + payload.bytes.size
         val padded = (body + PAD_TO - 1) / PAD_TO * PAD_TO
         val plain = ByteArray(padded)

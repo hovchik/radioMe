@@ -112,6 +112,41 @@ class RoomStoreTest {
     }
 
     @Test
+    fun interruptedTransfersAreClosedAndUnchangedRowsKeepTheirTime() = runBlocking {
+        val repo = TransferRepository(db) { clock }
+        val store = RoomSessionStore(db) { clock }
+        repo.recordOutgoing(1, Payload.text("done"), 1, "FAST")
+        repo.setOutgoingStatus(1, TransferStatus.DELIVERED)
+        repo.recordOutgoing(2, Payload.text("cut off"), 1, "FAST")
+        val tracker = ChunkTracker(3)
+        tracker.accept(Packetizer.packetize(image, 3).dataFrames[0], CodewordStatus.OK, 0)
+        store.save(tracker.snapshot(0))
+        val before = clock
+        clock += 5_000
+        repo.recordOutgoing(4, Payload.text("new link"), 1, "FAST")
+
+        repo.closeInterrupted(clock)
+        repo.setOutgoingStatus(1, TransferStatus.DELIVERED) // repeated telemetry
+        val rows = repo.observeHistory().first().associateBy { it.sessionId }
+        assertEquals(TransferStatus.DELIVERED, rows.getValue(1).status)
+        assertEquals(before, rows.getValue(1).updatedAt)
+        assertEquals(TransferStatus.FAILED, rows.getValue(2).status)
+        assertEquals(TransferStatus.INCOMPLETE, rows.getValue(3).status)
+        assertEquals(TransferStatus.SENDING, rows.getValue(4).status)
+    }
+
+    @Test
+    fun storeRemembersWhatWasDelivered() {
+        val store = RoomSessionStore(db) { clock }
+        val tracker = ChunkTracker(5)
+        Packetizer.packetize(image, 5).allFrames().forEach { tracker.accept(it, CodewordStatus.OK, 0) }
+        store.save(tracker.snapshot(0))
+        assertEquals(false, store.load(5)!!.delivered)
+        TransferRepository(db) { clock }.markReceived(5, image)
+        assertEquals(true, store.load(5)!!.delivered)
+    }
+
+    @Test
     fun reusedSessionIdForDifferentContentStartsANewRow() {
         val store = RoomSessionStore(db) { clock }
         val repo = TransferRepository(db) { clock }

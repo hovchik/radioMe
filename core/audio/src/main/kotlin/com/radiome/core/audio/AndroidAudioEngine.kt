@@ -150,13 +150,16 @@ class AndroidAudioEngine(
             )
             .setBufferSizeInBytes(maxOf(minBuf * 4, sampleRate * 2 / 2)) // at least 500 ms
             .build()
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+        try {
+            check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord failed to initialise" }
+            disableEffects(rec.audioSessionId)
+            preferredInput?.let { rec.preferredDevice = it }
+            rec.startRecording()
+            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "the microphone is in use" }
+        } catch (e: RuntimeException) {
             rec.release()
-            error("AudioRecord failed to initialise")
+            throw e
         }
-        disableEffects(rec.audioSessionId)
-        preferredInput?.let { rec.preferredDevice = it }
-        rec.startRecording()
         return rec
     }
 
@@ -361,8 +364,11 @@ class AndroidAudioEngine(
     override fun close() {
         stopCapture()
         filled.close()
-        track?.release()
-        track = null
+        // On the playback thread, so a write in progress finishes first. close() still runs what is queued.
+        txExecutor.execute {
+            track?.release()
+            track = null
+        }
         ptt?.close()
         txDispatcher.close()
     }

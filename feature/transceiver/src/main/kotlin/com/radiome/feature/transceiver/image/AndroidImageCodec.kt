@@ -85,8 +85,22 @@ class AndroidImageCodec(context: Context) : ImageCodec {
     }
 }
 
-/** Decode received / prepared WebP bytes for display. Null if the bytes are not an image. */
-fun decodeImage(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+/**
+ * Decode received / prepared WebP bytes for display. Null if the bytes are not an image. Subsampled above
+ * [ImageCodec.LOAD_MAX_EDGE]: a few received bytes can declare a picture that would not fit in memory.
+ */
+fun decodeImage(bytes: ByteArray): Bitmap? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    val sample = displaySample(opts.outWidth, opts.outHeight)
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}
+
+private fun displaySample(width: Int, height: Int): Int {
+    var sample = 1
+    while (maxOf(width, height) / sample > ImageCodec.LOAD_MAX_EDGE) sample *= 2
+    return sample
+}
 
 /**
  * Decode the start of a WebP whose tail has not arrived yet: the rows that are there, the rest transparent.
@@ -95,8 +109,9 @@ fun decodeImage(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes
 fun decodePartialImage(bytes: ByteArray): Bitmap? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
     return try {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder, _, _ ->
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSampleSize(displaySample(info.size.width, info.size.height))
             decoder.setOnPartialImageListener { true }
         }
     } catch (e: Exception) {

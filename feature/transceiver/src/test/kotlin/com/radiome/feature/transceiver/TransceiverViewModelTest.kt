@@ -1,6 +1,5 @@
 package com.radiome.feature.transceiver
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.protocol.image.MaxEdge
 import com.radiome.core.protocol.image.ProgressiveImage
@@ -10,6 +9,7 @@ import com.radiome.core.protocol.link.LinkTestReport
 import com.radiome.core.protocol.link.ProbeResult
 import com.radiome.core.protocol.payload.CompressionMode
 import com.radiome.core.protocol.payload.ContentType
+import com.radiome.core.protocol.payload.Payload
 import com.radiome.feature.transceiver.settings.SettingsRepository
 import com.radiome.feature.transceiver.link.PositionBeacon
 import com.radiome.feature.transceiver.link.InMemoryScheduleStore
@@ -35,14 +35,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransceiverViewModelTest {
-    @get:Rule val tmp = TemporaryFolder()
-
     private val client = FakeClient()
     private val codec = FakeCodec()
     private lateinit var scope: CoroutineScope
@@ -59,8 +55,7 @@ class TransceiverViewModelTest {
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val file = tmp.newFolder().resolve("s.preferences_pb")
-        settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }), scope)
+        settings = SettingsRepository(MemoryPreferences(), scope)
         beacon = PositionBeacon(client, settings, keys, location, scope)
         scheduler = ScheduledSender(client, settings, keys, beacon, InMemoryScheduleStore(), scope)
         vm = TransceiverViewModel(client, history, settings, codec, FakePositions(), keys, beacon, voice, scheduler)
@@ -171,6 +166,28 @@ class TransceiverViewModelTest {
         vm.sendText()
         assertTrue(withTimeout(2_000) { vm.messages.first() }.contains("muted"))
         waitUntil { client.sent.size == 1 }
+    }
+
+    @Test
+    fun oversizedTextIsRefusedAndKept() = runBlocking {
+        client.startListening()
+        vm.onDraftChange("x".repeat(Payload.MAX_BYTES + 1))
+        vm.sendText()
+        assertTrue(withTimeout(2_000) { vm.messages.first() }.startsWith("Too large"))
+        assertTrue(client.sent.isEmpty())
+        assertTrue(vm.compose.value.draft.isNotEmpty())
+    }
+
+    @Test
+    fun radioErrorsAreReported() = runBlocking {
+        client.errors.emit("no microphone")
+        assertEquals("no microphone", withTimeout(2_000) { vm.messages.first() })
+    }
+
+    @Test
+    fun newDefaultProfileAppliesToTheComposer() {
+        vm.updateSettings { it.copy(defaultProfile = ModemProfile.FAST) }
+        waitUntil { vm.compose.value.profile == ModemProfile.FAST }
     }
 
     @Test
@@ -474,6 +491,15 @@ class TransceiverViewModelTest {
         waitUntil { client.sent.size == 2 }
         assertEquals("second", client.sent[1].first.asText())
         assertEquals("EK2B", client.sent[1].second.station?.destination)
+    }
+
+    @Test
+    fun savingReadsTheStoredHistoryEvenBeforeTheScreenHasIt() = runBlocking {
+        history.items.value = listOf(failed(1, "first", at = 10))
+        assertTrue(vm.historyItems.value.isEmpty()) // as after a restart behind the file dialog
+        assertEquals("first", vm.bytesToSave(1)!!.decodeToString())
+        assertTrue(vm.bytesToSave(TransceiverViewModel.SAVE_LOG)!!.decodeToString().contains("first"))
+        assertNull(vm.bytesToSave(2))
     }
 
     @Test

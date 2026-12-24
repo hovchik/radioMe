@@ -80,6 +80,15 @@ class ArqSessionTest {
     }
 
     @Test
+    fun `cancel does not undo a delivered transfer`() {
+        val sender = SenderSession(Packetizer.packetize(payload, 7), ArqConfig())
+        sender.onTransmitted()
+        sender.onAck()
+        sender.cancel()
+        assertEquals(SenderPhase.COMPLETE, sender.phase)
+    }
+
+    @Test
     fun `repair rounds are bounded`() {
         val sender = SenderSession(Packetizer.packetize(payload, 8), ArqConfig(maxRepairRounds = 2))
         repeat(2) {
@@ -128,6 +137,17 @@ class SessionIdReuseTest {
         assertEquals(false, rs.conflictsWith(a.headerFrame))
         assertEquals(true, rs.conflictsWith(b.headerFrame), "same size, different content")
         assertEquals(true, rs.conflictsWith(c.dataFrames[0]), "different chunk count")
+    }
+
+    @Test
+    fun `a session stored in full but never delivered is delivered after a restart`() {
+        val t = Packetizer.packetize(Payload.text("hello"), 5)
+        val rs = ReceiverSession(5)
+        t.allFrames().forEach { rs.onFrame(it, CodewordStatus.OK, 0) }
+        // The app stops here, before the turnaround elapsed.
+        val done = ReceiverSession.restore(rs.snapshot()).onOverEnded() as ReceiverAction.Completed
+        assertTrue(done.firstTime)
+        assertEquals("hello", done.payload.asText())
     }
 
     @Test

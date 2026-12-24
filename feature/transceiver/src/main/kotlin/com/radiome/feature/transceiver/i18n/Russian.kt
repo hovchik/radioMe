@@ -194,6 +194,8 @@ internal object Russian {
         "Open settings" to "Открыть настройки",
         "Revoke" to "Отозвать",
         "Revoke and close" to "Отозвать и закрыть",
+        "Could not open the microphone. Another app may be using it." to "Не удалось открыть микрофон. Возможно, его использует другое приложение.",
+        "Too large to send: the limit is %s." to "Слишком большой объём для отправки: не более %s.",
         "Turn the radio on first." to "Сначала включите радио.",
         "Queued. It goes out when the radio is on." to "В очереди. Уйдёт, когда радио включится.",
         "No report came back. Is the other station listening?" to "Отчёт не пришёл. Другая станция слушает?",

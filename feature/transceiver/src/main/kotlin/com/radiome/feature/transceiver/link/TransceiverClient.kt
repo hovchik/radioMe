@@ -34,6 +34,8 @@ interface TransceiverClient {
     val transfers: StateFlow<Map<Int, TransferTelemetry>>
     val events: Flow<LinkEvent>
     val route: StateFlow<RouteInfo?>
+    /** Why turning the radio on failed, ready to show. */
+    val errors: Flow<String>
     /** Input spectrum rows for the waterfall; computed only while someone collects this. */
     val waterfall: Flow<FloatArray> get() = emptyFlow()
     /** USB serial adapter keying PTT, or null. */

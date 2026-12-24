@@ -3,7 +3,7 @@ package com.radiome.feature.transceiver.settings
 /** A permission RadioMe uses, as listed on the Settings screen. */
 enum class AppPermission(val title: String, val purpose: String) {
     MICROPHONE("Microphone", "Hears the radio's audio so RadioMe can decode incoming bursts."),
-    NOTIFICATIONS("Notifications", "Shows the ongoing \"Listening\" notification with its Stop button."),
+    NOTIFICATIONS("Notifications", "Shows the ongoing \"Listening\" notification with its Stop button, and alerts you to messages received in the background."),
     PHOTOS("Photos", "Lets you choose an image to send."),
     LOCATION("Location", "Puts you on the map and lets you send your position, always encrypted."),
     LOCATION_SERVICES("Location services (GPS)", "The phone's own location switch. RadioMe can't find you while it is off."),

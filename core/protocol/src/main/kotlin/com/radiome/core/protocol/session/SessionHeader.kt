@@ -1,6 +1,7 @@
 package com.radiome.core.protocol.session
 
 import com.radiome.core.protocol.payload.ContentType
+import com.radiome.core.protocol.payload.Payload
 import java.util.zip.CRC32
 
 /**
@@ -56,7 +57,8 @@ data class SessionHeader(
             if (b.size < FIXED_SIZE + nameLen) return null
             val wire = getU32(b, 3)
             val orig = getU32(b, 7)
-            if (wire > Int.MAX_VALUE || orig > Int.MAX_VALUE) return null
+            // Compression is only used when it helps, so the wire form is never longer than the original.
+            if (orig > Payload.MAX_BYTES || wire > orig) return null
             val p = b[15].toInt() and 0xFF
             if (p == 0) return null
             return SessionHeader(
