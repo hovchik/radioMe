@@ -55,6 +55,9 @@ interface TransceiverClient {
     /** Callsign for the STATION frame on everything the running link sends. */
     fun setCallsign(callsign: String)
 
+    /** Groups (`#NAME`) whose messages the running link accepts. */
+    fun setGroups(groups: Set<String>)
+
     /** Group key for end-to-end encryption on the running link (null removes it). */
     fun setGroupKey(key: GroupKey?)
 

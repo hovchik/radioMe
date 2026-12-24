@@ -275,7 +275,7 @@ object Presenters {
     /** One-line notice for the snackbar, or null for events the dashboard already shows. */
     fun eventMessage(e: LinkEvent, autoNack: Boolean): String? = when (e) {
         is LinkEvent.MessageReceived -> {
-            val from = e.from?.let { tr(" from %s", it) } ?: ""
+            val from = e.from?.let { tr(" from %s", it) }.orEmpty() + e.group?.let { " · $it" }.orEmpty()
             when (e.payload.type) {
                 ContentType.TEXT -> tr("Message%s: %s", from, e.payload.asText().take(60))
                 ContentType.IMAGE_WEBP, ContentType.IMAGE_PROGRESSIVE -> tr("Image received%s (%d bytes)", from, e.payload.bytes.size)

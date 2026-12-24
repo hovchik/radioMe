@@ -75,6 +75,9 @@ class LinkController(
             field = Callsign.normalize(value)
         }
 
+    /** Groups this station is in ([Group.address]); messages to other groups are ignored. Set it on the link thread. */
+    var groups: Set<String> = emptySet()
+
     /**
      * Pre-shared group key for end-to-end encryption. Positions are only ever sent sealed with it, other payloads
      * when [TransferOptions.encrypt] is set. Set it on the link thread.
@@ -352,12 +355,12 @@ class LinkController(
         for (r in results) {
             val f = r.frame ?: continue
             val station = stations[f.sessionId]
-            val forUs = station == null || station.isFor(callsign)
+            val forUs = station == null || station.isFor(callsign, groups)
             when (f.type) {
                 FrameType.DATA, FrameType.HEADER -> {
                     if (f.sessionId in senders || f.sessionId in ownTests) continue
                     val known = station ?: peers[f.sessionId]
-                    if (known != null && !known.isFor(callsign)) {
+                    if (known != null && !known.isFor(callsign, groups)) {
                         dropForeign(f.sessionId, known)
                         continue
                     }
@@ -543,14 +546,14 @@ class LinkController(
 
     private fun received(sid: Int, payload: Payload, peer: StationInfo?): LinkEvent.MessageReceived {
         val from = peer?.source?.ifEmpty { null }
-        if (payload.type != ContentType.ENCRYPTED) return LinkEvent.MessageReceived(sid, payload, from, peer?.destination)
+        if (payload.type != ContentType.ENCRYPTED) return LinkEvent.MessageReceived(sid, payload, from, peer?.address)
         val why = when (val o = SecureEnvelope.open(payload.bytes, groupKey, from ?: "")) {
-            is SecureEnvelope.Opened.Ok -> return LinkEvent.MessageReceived(sid, o.payload, from, peer?.destination, encrypted = true)
+            is SecureEnvelope.Opened.Ok -> return LinkEvent.MessageReceived(sid, o.payload, from, peer?.address, encrypted = true)
             is SecureEnvelope.Opened.WrongKey -> if (groupKey == null) "no group key set" else "sealed with another group key (id %04X)".format(o.keyId)
             SecureEnvelope.Opened.Forged -> "failed the integrity check (tampered, or replayed under another callsign)"
             SecureEnvelope.Opened.Malformed -> "malformed envelope"
         }
-        return LinkEvent.MessageReceived(sid, payload, from, peer?.destination, encrypted = true, unreadable = why)
+        return LinkEvent.MessageReceived(sid, payload, from, peer?.address, encrypted = true, unreadable = why)
     }
 
     private fun overEnded(sid: Int) {
@@ -632,7 +635,7 @@ class LinkController(
                 snrDb = Double.NaN,
                 startedAtMs = startedAt[s.sessionId] ?: now,
                 updatedAtMs = now,
-                peer = s.transfer.options.station?.destination,
+                peer = s.transfer.options.station?.address,
                 ackedBy = ackedBy[s.sessionId]?.toList() ?: emptyList(),
             )
         }
@@ -657,6 +660,7 @@ class LinkController(
                 peer = peers[r.sessionId]?.source?.ifEmpty { null },
                 preview = previewOf(t),
                 broadcast = peers[r.sessionId]?.isForEveryone == true,
+                group = peers[r.sessionId]?.group,
             )
         }
         _transfers.value = map

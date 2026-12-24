@@ -203,7 +203,7 @@ private fun QueueCard(queue: List<QueuedItem>, running: Boolean, onRemove: (Long
                     Text(q.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         listOf(
-                            q.options.station?.destination?.let { tr("To %s", it) } ?: tr("All stations"),
+                            q.options.station?.address?.let { tr("To %s", it) } ?: tr("All stations"),
                             if (q.autoProfile) tr("Auto") else profileLabel(q.options.profile),
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,

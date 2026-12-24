@@ -70,6 +70,8 @@ class FakeClient : TransceiverClient {
     var lastCallsign = ""
     var linkTests = 0
     override fun setCallsign(callsign: String) { lastCallsign = callsign }
+    var lastGroups = emptySet<String>()
+    override fun setGroups(groups: Set<String>) { lastGroups = groups }
     var lastGroupKey: GroupKey? = null
     override fun setGroupKey(key: GroupKey?) { lastGroupKey = key }
     override suspend fun startLinkTest(to: String?): Int? {

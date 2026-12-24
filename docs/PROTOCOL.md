@@ -212,6 +212,8 @@ burst's SessionId. It is in clear on purpose: amateur rules require station iden
 flags u8 (bit 0 = broadcast) | source length s (0..10) | source ASCII | destination length d (0..10, 0 = all) | destination ASCII
 ```
 
+With the broadcast flag set, a non-empty destination is the name of a group, not a callsign (section 12).
+
 Callsigns are upper case `A-Z 0-9 / -`, at most 10 characters. A receiver whose callsign differs from a non-empty
 destination drops the session (no NACK, no ACK, nothing shown). A session with no STATION frame, or an empty
 destination, is for everyone. NACK and ACK bursts carry the receiver's callsign with the sender as destination, so
@@ -284,10 +286,26 @@ that hears it answers, so answers must not collide:
 
 Addressed (non-broadcast) transfers keep the one-receiver ARQ of section 8.
 
+### Groups
+
+A message to a group is a broadcast session whose destination is the group's name (same characters and length as a
+callsign). Only stations that added that name accept it; corrections, backoff and confirmations work as above, among
+the members. A station that merely has the name as its callsign ignores it. The app writes a group as `#NAME`; the `#`
+is never sent.
+
+- There is no member list and nothing about membership goes on air: each user adds the name on their own phone.
+- The name is in clear, and a group is a filter, not a secret. Anyone can add the name. With encryption on, the message
+  is sealed with the one group key of section 11, so every holder of that key can read it. The envelope does not
+  bind the destination, only the sender's callsign.
+- Older versions never sent this combination. They compare the destination with their own callsign, so they ignore
+  group messages (unless their callsign equals the group's name, in which case they show it as sent to them).
+  Everyone in a group needs a version with groups. Direct messages and messages to all stations are unchanged.
+
 ### Delivery receipts
 
 History stores the callsigns that acknowledged each outgoing transfer (`deliveredTo`), shown as "Delivered to ..." on
-the message. For a broadcast this fills in as receivers answer.
+the message. For a broadcast or a group this fills in as receivers answer. A group has no
+member list, so the app cannot say who is missing.
 
 ### Auto speed
 

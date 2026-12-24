@@ -31,7 +31,7 @@ object History {
         HistoryFilter.MEDIA -> r.contentType?.isImage == true || r.contentType == ContentType.BINARY || r.contentType == ContentType.VOICE
     }
 
-    /** Records for [filter] whose text, file name or station contains [query] (any case). */
+    /** Records for [filter] whose text, file name, station or group contains [query] (any case). */
     fun filter(records: List<TransferRecord>, filter: HistoryFilter, query: String): List<TransferRecord> {
         val q = query.trim()
         return records.filter { r ->
@@ -39,7 +39,8 @@ object History {
                 q.isEmpty() ||
                     r.text?.contains(q, ignoreCase = true) == true ||
                     r.name.contains(q, ignoreCase = true) ||
-                    r.peer?.contains(q, ignoreCase = true) == true
+                    r.peer?.contains(q, ignoreCase = true) == true ||
+                    r.group?.contains(q, ignoreCase = true) == true
                 )
         }
     }

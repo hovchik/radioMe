@@ -70,6 +70,8 @@ class TransceiverService : Service() {
         val routePreference: RoutePreference get() = RoutePreference.AUTO
         /** Station callsign sent at the start of every burst; blank for none. */
         val callsign: String get() = ""
+        /** Groups this station is in (`#NAME`). */
+        val groups: Set<String> get() = emptySet()
         /** Raw 32-byte group key for end-to-end encryption, or null for none. */
         val groupKey: ByteArray? get() = null
 
@@ -263,6 +265,10 @@ class TransceiverService : Service() {
         scope.launch { _link.value?.callsign = callsign }
     }
 
+    fun setGroups(groups: Set<String>) {
+        scope.launch { _link.value?.groups = groups }
+    }
+
     /**
      * Location was just granted while the radio runs: enter the foreground again with the location type, so position
      * beacons keep getting fixes with the screen off. Call from the visible UI (main thread).
@@ -309,6 +315,7 @@ class TransceiverService : Service() {
         val controller = LinkController(
             audio, ls, deps.arqConfig, MfskModemEngine(deps.modemConfig), deps.sessionStore, callsign = deps.callsign,
         )
+        controller.groups = deps.groups
         controller.groupKey = deps.groupKey?.let(::GroupKey)
 
         linkScope = ls
@@ -393,7 +400,7 @@ class TransceiverService : Service() {
         }
         val n = Notification.Builder(this, MESSAGE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(e.from?.let { "Message from $it" } ?: "Radio message")
+            .setContentTitle((e.from?.let { "Message from $it" } ?: "Radio message") + (e.group?.let { " in $it" } ?: ""))
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_MESSAGE)

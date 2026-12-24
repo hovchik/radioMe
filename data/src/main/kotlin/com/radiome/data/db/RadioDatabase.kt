@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [TransferEntity::class, ChunkEntity::class, PositionEntity::class], version = 5, exportSchema = false)
+@Database(entities = [TransferEntity::class, ChunkEntity::class, PositionEntity::class], version = 6, exportSchema = false)
 abstract class RadioDatabase : RoomDatabase() {
     abstract fun transfers(): TransferDao
     abstract fun positions(): PositionDao
@@ -48,7 +48,14 @@ abstract class RadioDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        /** v6: the group an incoming transfer was sent to. */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transfers ADD COLUMN groupName TEXT")
+            }
+        }
+
+        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
         fun create(context: Context): RadioDatabase =
             Room.databaseBuilder(context.applicationContext, RadioDatabase::class.java, "radiome.db")

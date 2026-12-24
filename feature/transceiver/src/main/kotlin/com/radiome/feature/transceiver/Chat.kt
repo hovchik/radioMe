@@ -1,16 +1,18 @@
 package com.radiome.feature.transceiver
 
+import com.radiome.core.protocol.link.Callsign
 import com.radiome.core.protocol.link.Direction
+import com.radiome.core.protocol.link.Group
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.VoiceNote
 import com.radiome.data.TransferRecord
 import com.radiome.data.TransferStatus
 import com.radiome.feature.transceiver.i18n.tr
 
-// The chat screen's view of the history: one conversation per station, plus one for messages to and from every
-// station. Pure functions over TransferRecord so they are unit tested on the JVM.
+// The chat screen's view of the history: one conversation per station and per group, plus one for messages
+// to and from every station. Pure functions over TransferRecord so they are unit tested on the JVM.
 
-/** One row of the chat list. [peer] null is the "All stations" conversation. */
+/** One row of the chat list. [peer] is a callsign or a group (`#NAME`); null is "All stations". */
 data class ChatThread(
     val peer: String?,
     /** Newest message in it, or null for a station we only heard. */
@@ -30,15 +32,19 @@ object Chat {
     /** Positions belong to the map, not the chat. */
     fun isChat(r: TransferRecord): Boolean = r.contentType != ContentType.POSITION
 
-    /** Which conversation a record belongs to: the other station's callsign, or null for "All stations". */
+    /** What fits a To field while typing: a callsign, or `#` and a group name. */
+    fun typedAddress(raw: String): String = raw.uppercase().take(Callsign.MAX_LENGTH + if (Group.isGroup(raw)) 1 else 0)
+
+    /** Which conversation a record belongs to: a group, the other station's callsign, or null for "All stations". */
     fun peerOf(r: TransferRecord): String? = when {
+        r.direction == Direction.INCOMING && r.group != null -> r.group
         r.direction == Direction.INCOMING && r.broadcast -> null
         else -> r.peer?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
     }
 
     /**
      * The chat list. "All stations" is always first; the rest are newest activity first. Stations we heard but never
-     * exchanged a message with are listed too, so starting a chat is one tap. Incoming messages newer than a
+     * exchanged a message with, and [groups] without messages, are listed too, so starting a chat is one tap. Incoming messages newer than a
      * conversation's read marker (or [defaultReadMs] when it has none) count as unread.
      */
     fun threads(
@@ -46,6 +52,7 @@ object Chat {
         heard: List<HeardStation>,
         readMarkers: Map<String, Long>,
         defaultReadMs: Long,
+        groups: List<String> = emptyList(),
     ): List<ChatThread> {
         val byPeer = records.filter(::isChat).groupBy(::peerOf)
         val heardAt = heard.associate { it.callsign.uppercase() to it.lastHeardMs }
@@ -59,7 +66,7 @@ object Chat {
             )
         }
         val all = thread(null, byPeer[null].orEmpty())
-        val stations = (byPeer.keys.filterNotNull() + heardAt.keys).distinct().map { thread(it, byPeer[it].orEmpty()) }
+        val stations = (byPeer.keys.filterNotNull() + heardAt.keys + groups).distinct().map { thread(it, byPeer[it].orEmpty()) }
         return listOf(all) + stations.sortedByDescending { it.activityMs }
     }
 
@@ -72,7 +79,7 @@ object Chat {
     /** Queued items addressed to this conversation (they are not in the history until they go out). */
     fun queued(queue: List<QueuedItem>, peer: String?): List<QueuedItem> {
         val k = key(peer)
-        return queue.filter { key(it.options.station?.destination) == k }
+        return queue.filter { key(it.options.station?.address) == k }
     }
 
     /** One-line summary for the chat list. */

@@ -140,6 +140,33 @@ class StationLinkTest {
     }
 
     @Test
+    fun `a group message is repaired for and confirmed by its members only`() = runTest(timeout = 10.minutes) {
+        val air = SimulatedAir().also { it.start(backgroundScope) }
+        air.channel = { from, to, idx ->
+            if (from == "A" && idx == 0 && to == "B") ChannelConfig(snrDb = 12.0, dropouts = listOf(Dropout(6_000.0, 1_500.0)), seed = 21)
+            else ChannelConfig(snrDb = 12.0, seed = 30L + idx)
+        }
+        val a = station(air, "A", "EK1A", 41)
+        val b = station(air, "B", "EK2B", 42).also { it.link.groups = setOf("#TEAM1") }
+        val c = station(air, "C", "EK3C", 43).also { it.link.groups = setOf("#TEAM1", "#OTHER") }
+        val d = station(air, "D", "TEAM1", 44).also { it.link.groups = setOf("#OTHER") }
+        delay(500)
+        val photo = Payload(ContentType.IMAGE_WEBP, Random(9).nextBytes(1500), "group.webp")
+        a.link.send(photo, TransferOptions(profile = ModemProfile.FAST, station = StationInfo("", "TEAM1", broadcast = true)))
+
+        val gb = awaitEvent(b, 300) { it is LinkEvent.MessageReceived } as LinkEvent.MessageReceived
+        assertEquals(photo, gb.payload)
+        assertEquals("EK1A", gb.from)
+        assertEquals("#TEAM1", gb.group)
+        awaitEvent(c, 60) { it is LinkEvent.MessageReceived }
+        assertTrue(b.events.any { it is LinkEvent.NackSent }, "the test needs a loss at B")
+        val delivered = awaitEvent(a, 120) { it is LinkEvent.Delivered } as LinkEvent.Delivered
+        assertEquals(setOf("EK2B", "EK3C"), delivered.by!!.split(", ").toSet())
+        assertTrue(d.events.none { it is LinkEvent.MessageReceived || it is LinkEvent.NackSent || it is LinkEvent.AckSent })
+        assertTrue(d.link.transfers.value.isEmpty(), "D is not in the group")
+    }
+
+    @Test
     fun `broadcast merges both receivers' corrections into one repair and completes after both confirm`() = runTest(timeout = 10.minutes) {
         val air = SimulatedAir().also { it.start(backgroundScope) }
         // The first over loses different parts at B and at C.

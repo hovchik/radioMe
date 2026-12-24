@@ -10,6 +10,7 @@ import com.radiome.core.protocol.image.PreparedImage
 import com.radiome.core.protocol.image.RasterImage
 import com.radiome.core.protocol.link.AdaptiveRate
 import com.radiome.core.protocol.link.Direction
+import com.radiome.core.protocol.link.Group
 import com.radiome.core.protocol.link.LinkEvent
 import com.radiome.core.protocol.session.Packetizer
 import com.radiome.core.protocol.session.TransferOptions
@@ -140,10 +141,16 @@ class TransceiverViewModel @Inject constructor(
     private val chatOpenedAt = System.currentTimeMillis()
     private val chatRead = MutableStateFlow<Map<String, Long>>(emptyMap())
 
-    /** The chat list: "All stations", then one conversation per station. */
-    val chatThreads: StateFlow<List<ChatThread>> = combine(historyItems, _heard, chatRead) { records, heard, read ->
-        Chat.threads(records, heard, read, chatOpenedAt)
+    /** The chat list: "All stations", then one conversation per station and per group. */
+    val chatThreads: StateFlow<List<ChatThread>> = combine(historyItems, _heard, chatRead, settings) { records, heard, read, s ->
+        Chat.threads(records, heard, read, chatOpenedAt, s.groups)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Messages to [group] (`#NAME`) are received from now on. Everyone in it adds the same name on their phone. */
+    fun joinGroup(group: String) = updateSettings { it.copy(groups = it.groups + group) }
+
+    /** Stop receiving [group]; its messages stay in the history. */
+    fun leaveGroup(group: String) = updateSettings { it.copy(groups = it.groups - group) }
 
     /** Open a conversation: what is composed from here on goes to [peer] (null = every station). */
     fun openChat(peer: String?) {
@@ -279,11 +286,11 @@ class TransceiverViewModel @Inject constructor(
     private val _linkTest = MutableStateFlow(LinkTestUi())
     val linkTest: StateFlow<LinkTestUi> = _linkTest.asStateFlow()
 
-    /** Probe bursts to the station in the To field (or anyone, when it is blank); the result shows on the dashboard. */
+    /** Probe bursts to the station in the To field (or anyone, when it is blank or a group); the result shows on the dashboard. */
     fun startLinkTest() = viewModelScope.launch {
         if (_linkTest.value.running) return@launch
         warnIfMuted()
-        val sid = client.startLinkTest(_compose.value.to.ifBlank { null })
+        val sid = client.startLinkTest(_compose.value.to.takeUnless { it.isBlank() || Group.isGroup(it) })
         if (sid == null) {
             _messages.trySend(tr("Turn the radio on first."))
         } else {
@@ -593,7 +600,7 @@ class TransceiverViewModel @Inject constructor(
 
     /** Addressee for texts, images and link tests. Blank sends to every station. */
     fun onToChange(to: String) {
-        _compose.update { it.copy(to = to.uppercase().take(10)) }
+        _compose.update { it.copy(to = Chat.typedAddress(to)) }
     }
 
     /** One-tap preset: goes out right away with the chosen profile and addressee, leaving the draft alone. */
@@ -930,6 +937,7 @@ class TransceiverViewModel @Inject constructor(
             val new = settingsRepository.update(change)
             client.applyLive(new.routePreference, new.outputGain)
             if (new.callsign != old.callsign) client.setCallsign(new.callsign)
+            if (new.groups != old.groups) client.setGroups(new.groups.toSet())
             if (client.running.value && new.needsLinkRestart(old)) _restartPending.value = true
             _compose.update {
                 val profile = if (new.defaultProfile != old.defaultProfile && !it.auto) new.defaultProfile else it.profile

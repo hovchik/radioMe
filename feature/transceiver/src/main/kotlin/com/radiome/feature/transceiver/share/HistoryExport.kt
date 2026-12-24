@@ -20,7 +20,7 @@ object HistoryExport {
                 r.peer == null -> ""
                 r.direction == Direction.OUTGOING -> " to ${r.peer}"
                 else -> " from ${r.peer}"
-            }
+            } + (r.group?.let { " in $it" } ?: "")
             val flags = listOfNotNull(
                 r.status.name.lowercase(),
                 r.profile?.lowercase(),

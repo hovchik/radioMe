@@ -253,6 +253,8 @@ fun TransceiverApp(
         ChatActions(
             onOpen = viewModel::openChat,
             onRead = viewModel::markChatRead,
+            onJoinGroup = viewModel::joinGroup,
+            onLeaveGroup = viewModel::leaveGroup,
             onStartRadio = startListening,
             onDraftChange = viewModel::onDraftChange,
             onSendText = viewModel::sendText,
@@ -318,6 +320,7 @@ fun TransceiverApp(
                 )
                 Tab.CHAT -> ChatScreen(
                     threads = chatThreads,
+                    groups = settings.groups,
                     records = history,
                     transfers = radio.transfers,
                     queue = queue,

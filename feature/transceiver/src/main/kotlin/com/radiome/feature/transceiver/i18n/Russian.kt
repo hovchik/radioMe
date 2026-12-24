@@ -552,5 +552,12 @@ internal object Russian {
         "Up to 30 seconds" to "До 30 секунд",
         "Waiting" to "Ожидание",
         "Which speed gets through to the other station" to "Какая скорость доходит до другой станции",
+        "Group name" to "Название группы",
+        "Add group" to "Добавить группу",
+        "Everyone who adds the same group name gets its messages. Use A-Z, 0-9, / and -, up to 10 characters." to "Сообщения группы получают все, кто добавил такое же название. Используйте A-Z, 0-9, / и -, до 10 символов.",
+        "Everyone who added this group" to "Все, кто добавил эту группу",
+        "You left this group and do not get its messages" to "Вы вышли из этой группы и не получаете её сообщения",
+        "Leave" to "Выйти",
+        "Join" to "Вступить",
     )
 }

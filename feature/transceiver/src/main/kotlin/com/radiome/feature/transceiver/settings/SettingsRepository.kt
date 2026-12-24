@@ -89,6 +89,7 @@ class SettingsRepository(
             largeText = this[LARGE_TEXT] ?: d.largeText,
             haptics = this[HAPTICS] ?: d.haptics,
             pttMode = enumOr(this[PTT], d.pttMode),
+            groups = this[GROUPS]?.split(QUICK_SEPARATOR) ?: d.groups,
         ).sanitized()
     }
 
@@ -120,6 +121,7 @@ class SettingsRepository(
         this[LARGE_TEXT] = s.largeText
         this[HAPTICS] = s.haptics
         this[PTT] = s.pttMode.name
+        this[GROUPS] = s.groups.joinToString(QUICK_SEPARATOR)
     }
 
     private companion object {
@@ -149,6 +151,7 @@ class SettingsRepository(
         val LARGE_TEXT = booleanPreferencesKey("large_text")
         val HAPTICS = booleanPreferencesKey("haptics")
         val PTT = stringPreferencesKey("ptt_mode")
+        val GROUPS = stringPreferencesKey("groups")
         const val QUICK_SEPARATOR = "\n"
 
         inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =

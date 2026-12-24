@@ -13,7 +13,7 @@ import com.radiome.core.dsp.framing.FrameType
  *   1     1   source length s (0..10)
  *   2     s   source callsign, ASCII
  *  2+s    1   destination length d (0..10, 0 = all stations)
- *  3+s    d   destination callsign, ASCII
+ *  3+s    d   destination callsign, ASCII; with bit 0 set, the name of a group
  * ```
  */
 data class StationInfo(
@@ -24,8 +24,18 @@ data class StationInfo(
 ) {
     val isForEveryone: Boolean get() = destination.isNullOrBlank()
 
-    /** True when a station called [callsign] should act on this (it is for everyone or for that callsign). */
-    fun isFor(callsign: String): Boolean = isForEveryone || Callsign.normalize(destination!!) == Callsign.normalize(callsign)
+    /** The group this is for, as a [Group.address], or null. */
+    val group: String? get() = if (broadcast) destination?.let(Group::address) else null
+
+    /** Whom it is for as the app writes it: a [Group.address], a callsign, or null for every station. */
+    val address: String? get() = group ?: destination
+
+    /** True when a station called [callsign] that is in [groups] should act on this. */
+    fun isFor(callsign: String, groups: Set<String> = emptySet()): Boolean = when {
+        isForEveryone -> true
+        group != null -> group in groups
+        else -> Callsign.normalize(destination!!) == Callsign.normalize(callsign)
+    }
 
     fun encode(): ByteArray {
         val src = Callsign.normalize(source).toByteArray(Charsets.US_ASCII)
@@ -56,6 +66,16 @@ data class StationInfo(
             return StationInfo(src, dst.ifEmpty { null }, broadcast = (b[0].toInt() and FLAG_BROADCAST) != 0)
         }
     }
+}
+
+/** Groups are written `#NAME` in the app, which no callsign can be; on air only the name goes out. */
+object Group {
+    const val PREFIX = "#"
+
+    /** [name] (with or without the prefix) as `#NAME`, under the same rules as a callsign. Null when nothing is left. */
+    fun address(name: String): String? = Callsign.normalize(name).ifEmpty { null }?.let { PREFIX + it }
+
+    fun isGroup(address: String?): Boolean = address?.startsWith(PREFIX) == true
 }
 
 object Callsign {

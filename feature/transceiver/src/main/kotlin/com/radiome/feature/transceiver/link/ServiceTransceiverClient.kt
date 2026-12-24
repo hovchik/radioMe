@@ -116,6 +116,10 @@ class ServiceTransceiverClient(
         service.value?.setCallsign(callsign)
     }
 
+    override fun setGroups(groups: Set<String>) {
+        service.value?.setGroups(groups)
+    }
+
     override fun onLocationGranted() {
         service.value?.refreshForegroundTypes()
     }
