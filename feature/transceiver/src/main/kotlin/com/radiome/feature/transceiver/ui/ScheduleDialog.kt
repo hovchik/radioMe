@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.radiome.feature.transceiver.Chat
 import com.radiome.feature.transceiver.History
 import com.radiome.feature.transceiver.i18n.tr
@@ -62,6 +64,7 @@ fun NewScheduleDialog(
     onDismiss: () -> Unit,
     onScheduleText: (text: String, to: String, at: Long, repeat: Repeat) -> Unit,
     onSchedulePosition: (at: Long, repeat: Repeat) -> Unit,
+    known: List<String> = emptyList(),
 ) {
     var position by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
@@ -71,6 +74,9 @@ fun NewScheduleDialog(
     val ready = at > System.currentTimeMillis() && (position || text.isNotBlank())
     AlertDialog(
         onDismissRequest = onDismiss,
+        // Android does not move the dialog's window out of the keyboard's way far enough to reach the buttons.
+        modifier = Modifier.imePadding(),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text(tr("Schedule a message")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -84,6 +90,7 @@ fun NewScheduleDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else {
+                    CallsignSuggestions(known, to, onPick = { to = it })
                     OutlinedTextField(
                         value = to,
                         onValueChange = { to = Chat.typedAddress(it) },

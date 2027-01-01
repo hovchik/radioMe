@@ -4,6 +4,7 @@ import com.radiome.feature.transceiver.i18n.tr
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -225,20 +226,24 @@ fun phaseLabel(phase: String): String = when (phase) {
     else -> phase.lowercase().replaceFirstChar { it.uppercase() }
 }
 
-/** Shows WebP (or any decodable) bytes scaled up with nearest-neighbour so small images stay crisp. */
+/**
+ * Shows WebP (or any decodable) bytes. Small images are scaled with nearest-neighbour so they stay crisp; with
+ * [enlarge] a small one grows to the space it is given, keeping its proportions.
+ */
 @Composable
-fun PayloadImage(bytes: ByteArray, description: String, modifier: Modifier = Modifier) {
+fun PayloadImage(bytes: ByteArray, description: String, modifier: Modifier = Modifier, enlarge: Boolean = false) {
     val bitmap = remember(bytes) { decodeImage(bytes)?.asImageBitmap() }
     if (bitmap == null) {
-        Text(tr("Image could not be decoded"), color = RadioColors.missing, modifier = modifier)
+        Text(tr("Image could not be decoded"), color = MaterialTheme.colorScheme.error, modifier = modifier)
         return
     }
     Image(
         bitmap = bitmap,
         contentDescription = description,
         contentScale = ContentScale.Fit,
-        filterQuality = FilterQuality.None,
-        modifier = modifier,
+        // Nearest neighbour makes a shrunk large picture jagged.
+        filterQuality = if (maxOf(bitmap.width, bitmap.height) > 320) FilterQuality.Medium else FilterQuality.None,
+        modifier = if (enlarge) modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height) else modifier,
     )
 }
 

@@ -5,6 +5,7 @@ import com.radiome.core.protocol.link.Direction
 import com.radiome.core.protocol.link.Group
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.VoiceNote
+import com.radiome.data.StationPosition
 import com.radiome.data.TransferRecord
 import com.radiome.data.TransferStatus
 import com.radiome.feature.transceiver.i18n.tr
@@ -69,6 +70,33 @@ object Chat {
         val stations = (byPeer.keys.filterNotNull() + heardAt.keys + groups).distinct().map { thread(it, byPeer[it].orEmpty()) }
         return listOf(all) + stations.sortedByDescending { it.activityMs }
     }
+
+    /**
+     * The callsigns and groups worth suggesting, without repeats: stations heard now, history peers, map positions,
+     * callsigns heard in earlier runs, joined [groups]. Never this phone's [own] callsign.
+     */
+    fun knownStations(
+        heard: List<HeardStation>,
+        records: List<TransferRecord>,
+        positions: List<StationPosition>,
+        stored: List<String>,
+        groups: List<String>,
+        own: String,
+    ): List<String> {
+        // The record's peer, not peerOf(), which hides the sender of a broadcast or group message.
+        val peers = records.mapNotNull { it.peer }.filterNot(Group::isGroup)
+        val mapped = positions.filterNot { it.own }.map { it.callsign }
+        return (heard.map { it.callsign } + peers + mapped + stored + groups)
+            .map(::key)
+            .filter { it.isNotEmpty() && it != key(own) }
+            .distinct()
+    }
+
+    /** What to offer under a To field holding [typed]. */
+    fun suggestions(known: List<String>, typed: String): List<String> =
+        known.filter { it.contains(typed, ignoreCase = true) && !it.equals(typed, ignoreCase = true) }.take(MAX_SUGGESTIONS)
+
+    private const val MAX_SUGGESTIONS = 20
 
     /** Messages of one conversation, oldest first. */
     fun messages(records: List<TransferRecord>, peer: String?): List<TransferRecord> {

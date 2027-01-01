@@ -20,7 +20,7 @@ fun interface ImageEncoder {
     fun encodeWebp(image: RasterImage, quality: Int): ByteArray
 }
 
-enum class MaxEdge(val pixels: Int) { PX_128(128), PX_240(240), PX_320(320) }
+enum class MaxEdge(val pixels: Int) { PX_128(128), PX_240(240), PX_320(320), PX_480(480), PX_640(640), PX_1024(1024) }
 
 data class ImagePreset(
     val maxEdge: MaxEdge = MaxEdge.PX_240,

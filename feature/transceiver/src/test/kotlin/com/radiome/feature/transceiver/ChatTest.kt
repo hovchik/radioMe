@@ -6,6 +6,8 @@ import com.radiome.core.protocol.link.StationInfo
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.Payload
 import com.radiome.core.protocol.session.TransferOptions
+import com.radiome.core.protocol.payload.Position
+import com.radiome.data.StationPosition
 import com.radiome.data.TransferRecord
 import com.radiome.data.TransferStatus
 import org.junit.Assert.assertEquals
@@ -103,6 +105,38 @@ class ChatTest {
         assertTrue(Chat.queued(listOf(q), "TEAM1").isEmpty())
         assertEquals("#ABCDEFGHIJ", Chat.typedAddress("#abcdefghijk"))
         assertEquals("ABCDEFGHIJ", Chat.typedAddress("abcdefghijk"))
+    }
+
+    @Test
+    fun knownStationsMergeInOrderWithoutRepeats() {
+        fun fix(callsign: String, own: Boolean = false) =
+            StationPosition(callsign, Position(40.0, 44.0, accuracyM = 5, timeSec = 0), 0, own, null)
+        val known = Chat.knownStations(
+            heard = listOf(HeardStation("EK9Z", 900, 10.0)),
+            records = listOf(
+                rec(1, Direction.INCOMING, "ek2b", 100, broadcast = true),
+                rec(2, Direction.INCOMING, "EK3C", 200).copy(group = "#TEAM1"),
+                rec(3, Direction.OUTGOING, "#LEFT", 300),
+                rec(4, Direction.OUTGOING, "EK9Z", 400),
+                rec(5, Direction.OUTGOING, " ", 500),
+                rec(6, Direction.OUTGOING, "EK1A", 600),
+            ),
+            positions = listOf(fix("EK4D"), fix("EK7G", own = true)),
+            stored = listOf("EK5E", "EK2B", ""),
+            groups = listOf("#TEAM1"),
+            own = "ek1a",
+        )
+        assertEquals(listOf("EK9Z", "EK2B", "EK3C", "EK4D", "EK5E", "#TEAM1"), known)
+    }
+
+    @Test
+    fun suggestionsFilterByTheTypedText() {
+        val known = listOf("EK2B", "EK22", "#TEAM2", "RA1")
+        assertEquals(known, Chat.suggestions(known, ""))
+        assertEquals(listOf("EK2B", "EK22", "#TEAM2"), Chat.suggestions(known, "2"))
+        assertEquals(emptyList<String>(), Chat.suggestions(known, "ek2b"))
+        assertEquals(20, Chat.suggestions(List(30) { "EK$it" }, "EK").size)
+        assertEquals(emptyList<String>(), Chat.suggestions(emptyList(), ""))
     }
 
     @Test

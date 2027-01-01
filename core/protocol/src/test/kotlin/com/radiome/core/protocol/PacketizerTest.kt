@@ -104,6 +104,16 @@ class PacketizerTest {
         }
     }
 
+    /** The Settings help and PROTOCOL.md quote these. */
+    @Test
+    fun `air time of a sealed position`() {
+        val station = com.radiome.core.protocol.link.StationInfo("EK1ABC", null, broadcast = true)
+        fun seconds(profile: ModemProfile) = kotlin.math.round(
+            AirtimeEstimator().payloadMs(63, TransferOptions(profile = profile, chunkPayloadSize = 64, station = station)) / 1000.0,
+        ).toInt()
+        assertEquals(listOf(19, 9, 5), listOf(ModemProfile.ROBUST, ModemProfile.STANDARD, ModemProfile.FAST).map(::seconds))
+    }
+
     @Test
     fun `a header announcing an absurd length is rejected`() {
         val ok = com.radiome.core.protocol.session.SessionHeader(ContentType.TEXT, true, 100, 200, 0, 48)

@@ -30,6 +30,24 @@ class I18nTest {
     }
 
     @Test
+    fun newTextsAreInEveryTable() {
+        val keys = listOf(
+            "Open picture",
+            "This is a large picture for a radio link. Make sure the channel is free for that long.",
+            "Clear recipient",
+            "Follow",
+            "Following",
+            "Following · last fix %s",
+            "No new position for a while. Positions arrive only when the other phone sends them. Automatic sending is turned on there, in Settings.",
+            "While the radio is on. Each position takes about 19 s of air time at Robust, 9 s at Standard and 5 s at Fast.",
+            "Robust reaches furthest but takes the most air time.",
+        )
+        for ((lang, table) in I18n.all) {
+            assertEquals("missing in $lang", emptyList<String>(), keys - table.keys)
+        }
+    }
+
+    @Test
     fun languagesFallBackToEnglish() {
         I18n.languageOverride = "ru"
         assertEquals("Очередь (3)", tr("Queue (%d)", 3))

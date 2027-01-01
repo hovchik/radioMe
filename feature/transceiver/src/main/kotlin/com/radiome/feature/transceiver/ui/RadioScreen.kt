@@ -64,10 +64,10 @@ import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.dsp.modem.RxState
 import com.radiome.core.protocol.image.ImagePreset
 import com.radiome.core.protocol.image.MaxEdge
+import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.link.LinkState
 import com.radiome.feature.transceiver.ComposeUi
 import com.radiome.feature.transceiver.FileDraftUi
-import com.radiome.feature.transceiver.HeardStation
 import com.radiome.feature.transceiver.ImageDraftUi
 import com.radiome.feature.transceiver.LinkTestUi
 import com.radiome.feature.transceiver.Presenters
@@ -103,7 +103,7 @@ fun RadioScreen(
     onRequestCorrections: (Int) -> Unit,
     onCancel: (Int) -> Unit,
     linkTest: LinkTestUi,
-    heard: List<HeardStation>,
+    known: List<String>,
     quickMessages: List<String>,
     onLinkTest: () -> Unit,
     onApplyLinkTest: () -> Unit,
@@ -144,7 +144,7 @@ fun RadioScreen(
         item {
             ComposeCard(
                 compose, radio.running, onDraftChange, onProfileChange, onSendText, onPickImage,
-                onImagePreset, onClearImage, onSendImage, heard, quickMessages, onToChange, onQuickMessage, queueActions, fileActions,
+                onImagePreset, onClearImage, onSendImage, known, quickMessages, onToChange, onQuickMessage, queueActions, fileActions,
                 voiceActions,
             )
         }
@@ -419,7 +419,7 @@ private fun ComposeCard(
     onImagePreset: (ImagePreset) -> Unit,
     onClearImage: () -> Unit,
     onSendImage: () -> Unit,
-    heard: List<HeardStation>,
+    known: List<String>,
     quickMessages: List<String>,
     onToChange: (String) -> Unit,
     onQuickMessage: (String) -> Unit,
@@ -444,20 +444,20 @@ private fun ComposeCard(
     ) {
         GroupLabel(tr("Recipient"))
         Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            CallsignSuggestions(known, compose.to, onPick = onToChange)
             OutlinedTextField(
                 value = compose.to,
                 onValueChange = onToChange,
                 label = { Text(tr("To (callsign)")) },
                 placeholder = { Text(tr("All stations")) },
                 singleLine = true,
+                trailingIcon = if (compose.to.isEmpty()) {
+                    null
+                } else {
+                    { IconButton(onClick = { onToChange("") }) { Icon(Icons.Filled.Close, contentDescription = tr("Clear recipient")) } }
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (heard.isNotEmpty()) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CheckChip(compose.to.isBlank(), tr("All")) { onToChange("") }
-                    heard.forEach { h -> CheckChip(compose.to == h.callsign, h.callsign) { onToChange(h.callsign) } }
-                }
-            }
         }
         GroupLabel(tr("Speed"))
         Column(Modifier.padding(horizontal = 16.dp)) {
@@ -571,17 +571,17 @@ internal fun FileDraft(file: FileDraftUi, sending: Boolean, running: Boolean, ac
     ) {
         IconButton(onClick = actions.onClear) { Icon(Icons.Filled.Close, contentDescription = tr("Remove file")) }
     }
-    if (file.large) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Warning, contentDescription = null, tint = RadioColors.repaired, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                tr("This is a large file for a radio link. Make sure the channel is free for that long."),
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-    }
+    if (file.large) LargeWarning(tr("This is a large file for a radio link. Make sure the channel is free for that long."))
     DraftButtons(tr("Send file"), running && !sending, actions.onSend, actions.onQueue, true, onSchedule)
+}
+
+@Composable
+private fun LargeWarning(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Warning, contentDescription = null, tint = RadioColors.repaired, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -600,7 +600,9 @@ internal fun ImageDraft(
         Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.size(160.dp)) {
             Box(contentAlignment = Alignment.Center) {
                 if (image.bytes != null) {
-                    PayloadImage(image.bytes, tr("Image preview as it will be sent"), Modifier.size(160.dp))
+                    // "Preview first" packs two levels into one payload; bytes that are a plain picture come back as they are.
+                    val shown = remember(image.bytes) { displayImageBytes(ContentType.IMAGE_PROGRESSIVE, image.bytes) }
+                    PayloadImage(shown, tr("Image preview as it will be sent"), Modifier.size(160.dp))
                 } else if (image.busy) {
                     CircularProgressIndicator(Modifier.size(40.dp))
                 }
@@ -615,6 +617,9 @@ internal fun ImageDraft(
             }
         }
         IconButton(onClick = onClearImage) { Icon(Icons.Filled.Close, contentDescription = tr("Remove image")) }
+    }
+    if (image.bytes != null && image.large) {
+        LargeWarning(tr("This is a large picture for a radio link. Make sure the channel is free for that long."))
     }
     image.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     val preset = image.preset

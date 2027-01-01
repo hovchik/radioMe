@@ -38,6 +38,15 @@ class ImagePipelineTest {
     }
 
     @Test
+    fun `the largest preset gives a 1024 px long edge and never enlarges`() {
+        val pipeline = ImagePipeline(fakeWebp)
+        val large = pipeline.prepare(gradient(1600, 1200), ImagePreset(MaxEdge.PX_1024))
+        assertEquals(1024 to 768, large.width to large.height)
+        val small = pipeline.prepare(gradient(600, 400), ImagePreset(MaxEdge.PX_1024))
+        assertEquals(600 to 400, small.width to small.height)
+    }
+
+    @Test
     fun `grayscale uses luma`() {
         val g = ImageProcessor.grayscale(RasterImage(1, 1, intArrayOf(0xFF00FF00.toInt())))
         val y = g.argb[0] and 0xFF

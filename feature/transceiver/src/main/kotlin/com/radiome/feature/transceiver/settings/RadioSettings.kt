@@ -61,6 +61,8 @@ data class RadioSettings(
     val pttMode: PttMode = PttMode.VOX,
     /** Group chats this station is in, as `#NAME`. */
     val groups: List<String> = emptyList(),
+    /** Newest callsigns heard, so they can still be suggested after a restart. */
+    val heardCallsigns: List<String> = emptyList(),
 ) {
     fun sanitized(): RadioSettings = copy(
         leadInMs = leadInMs.coerceIn(ModemConfig.MIN_LEAD_IN_MS, ModemConfig.MAX_LEAD_IN_MS),
@@ -74,6 +76,7 @@ data class RadioSettings(
         beaconIntervalMin = beaconIntervalMin.takeIf { it in BEACON_INTERVALS } ?: 0,
         quickMessages = quickMessages.map { it.trim().take(MAX_QUICK_LENGTH) }.filter { it.isNotEmpty() }.distinct().take(MAX_QUICK_MESSAGES),
         groups = groups.mapNotNull(Group::address).distinct(),
+        heardCallsigns = heardCallsigns.map(Callsign::normalize).filter { it.isNotEmpty() }.distinct().take(MAX_HEARD),
     )
 
     fun modemConfig(): ModemConfig = ModemConfig(leadInMs = sanitized().leadInMs)
@@ -127,6 +130,7 @@ data class RadioSettings(
         val BEACON_INTERVALS = listOf(0, 5, 15, 30, 60)
         const val MAX_QUICK_MESSAGES = 12
         const val MAX_QUICK_LENGTH = 60
+        const val MAX_HEARD = 12
         val DEFAULT_QUICK_MESSAGES = listOf("OK", "Copy that", "Need help", "At position", "Returning to base", "Stand by")
     }
 }

@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Badge
-import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
@@ -60,11 +59,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import com.radiome.core.protocol.image.ImagePreset
 import com.radiome.core.protocol.link.Callsign
 import com.radiome.core.protocol.link.Direction
@@ -126,6 +128,8 @@ fun ChatScreen(
     /** A conversation another screen asked to open, such as the map's "Message" button. */
     openPeer: String? = null,
     onOpenPeerHandled: () -> Unit = {},
+    /** Callsigns and groups the app knows, for suggestions. */
+    known: List<String> = emptyList(),
 ) {
     // "" is "All stations"; null is the list.
     var open by rememberSaveable { mutableStateOf<String?>(null) }
@@ -137,7 +141,7 @@ fun ChatScreen(
     }
     val current = open
     if (current == null) {
-        ChatList(threads, running, now, actions, onOpen = { peer -> open = Chat.key(peer) }, modifier = modifier)
+        ChatList(threads, running, now, actions, known, onOpen = { peer -> open = Chat.key(peer) }, modifier = modifier)
         return
     }
     BackHandler { open = null }
@@ -161,6 +165,7 @@ private fun ChatList(
     running: Boolean,
     now: Long,
     actions: ChatActions,
+    known: List<String>,
     onOpen: (String?) -> Unit,
     modifier: Modifier,
 ) {
@@ -171,7 +176,7 @@ private fun ChatList(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (!running) item { RadioOffBanner(actions.onStartRadio) }
-        item { NewChat(onOpen, actions.onJoinGroup) }
+        item { NewChat(known, onOpen, actions.onJoinGroup) }
         item {
             SectionTitle(
                 if (unread > 0) tr("Conversations · %d unread", unread) else tr("Conversations"),
@@ -209,9 +214,10 @@ private fun RadioOffBanner(onStart: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun NewChat(onOpen: (String?) -> Unit, onJoinGroup: (String) -> Unit) {
+private fun NewChat(known: List<String>, onOpen: (String?) -> Unit, onJoinGroup: (String) -> Unit) {
     SettingsCard(icon = Icons.Filled.Add, title = tr("New conversation"), summary = tr("Type a callsign to write to one station.")) {
-        NameRow(tr("New chat with (callsign)"), tr("Open"), onOpen)
+        // A group cannot be typed here, so it is not suggested either.
+        NameRow(tr("New chat with (callsign)"), tr("Open"), known.filterNot(Group::isGroup), onOpen)
         NameRow(tr("Group name"), tr("Add group")) { name ->
             Group.address(name)?.let {
                 onJoinGroup(it)
@@ -226,18 +232,19 @@ private fun NewChat(onOpen: (String?) -> Unit, onJoinGroup: (String) -> Unit) {
 }
 
 @Composable
-private fun NameRow(label: String, button: String, onDone: (String) -> Unit) {
+private fun NameRow(label: String, button: String, known: List<String> = emptyList(), onDone: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        CallsignSuggestions(known, name, onPick = { name = it })
+        // The button sits inside the field, so both fields keep one width in every language and text size.
         OutlinedTextField(
             value = name,
             onValueChange = { name = Callsign.normalize(it) },
             label = { Text(label) },
             singleLine = true,
-            modifier = Modifier.weight(1f),
+            trailingIcon = { TextButton(onClick = { onDone(name); name = "" }, enabled = name.isNotEmpty()) { Text(button) } },
+            modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.width(8.dp))
-        Button(onClick = { onDone(name); name = "" }, enabled = name.isNotEmpty()) { Text(button) }
     }
 }
 
@@ -333,10 +340,10 @@ private fun Conversation(
     LaunchedEffect(newest) { actions.onRead(peer) }
     LaunchedEffect(messages.size, waiting.size) {
         val count = messages.size + waiting.size
-        if (count > 0) list.animateScrollToItem(count - 1)
+        if (count > 0) list.animateScrollToItem(0)
     }
     val live = remember(transfers) { transfers.associateBy { it.sessionId to it.direction } }
-    Column(modifier.fillMaxSize().imePadding()) {
+    Column(modifier.fillMaxSize()) {
         Surface(tonalElevation = 2.dp) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back")) }
@@ -369,21 +376,23 @@ private fun Conversation(
                 Spacer(Modifier.width(8.dp))
             }
         }
+        // Laid out from the bottom, so the newest message stays put when the keyboard takes the space below.
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             state = list,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            reverseLayout = true,
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Top),
         ) {
             if (messages.isEmpty() && waiting.isEmpty()) {
                 item {
                     EmptyState(Icons.Filled.Email, tr("No messages yet"), tr("No messages yet. Write the first one below."))
                 }
             }
-            items(messages, key = { it.id }) { r ->
+            items(waiting.asReversed(), key = { "q${it.id}" }) { q -> QueuedBubble(q, actions.onRemoveQueued) }
+            items(messages.asReversed(), key = { it.id }) { r ->
                 Bubble(r, live[r.sessionId to r.direction], showSender = peer == null || group, actions, historyActions)
             }
-            items(waiting, key = { "q${it.id}" }) { q -> QueuedBubble(q, actions.onRemoveQueued) }
         }
         if (!running) RadioOffBanner(actions.onStartRadio, Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         Composer(compose, running, quickMessages, actions, queueActions, fileActions, voiceActions)
@@ -401,12 +410,18 @@ private fun Bubble(
     val mine = r.direction == Direction.OUTGOING
     var menu by remember { mutableStateOf(false) }
     val time = remember(r.createdAt) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(r.createdAt)) }
+    val arriving = r.direction == Direction.INCOMING && (r.status == TransferStatus.RECEIVING || r.status == TransferStatus.INCOMPLETE)
+    val picture = !arriving && r.contentType?.isImage == true && r.payload != null
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
         Box {
             Surface(
                 color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = RoundedCornerShape(16.dp, 16.dp, if (mine) 4.dp else 16.dp, if (mine) 16.dp else 4.dp),
-                modifier = Modifier.widthIn(max = 300.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
+                    onClickLabel = if (picture) tr("Open picture") else null,
+                    onClick = { if (picture) historyActions.onOpenImage(r) },
+                    onLongClick = { menu = true },
+                ),
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (showSender && !mine) {
@@ -415,16 +430,7 @@ private fun Bubble(
                     BubbleBody(r, live, historyActions)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val parts = listOfNotNull(time, tr("encrypted").takeIf { r.encrypted }, Chat.receipt(r))
-                        val failed = r.status == TransferStatus.FAILED
-                        Text(
-                            parts.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = when {
-                                failed -> RadioColors.missing
-                                r.status == TransferStatus.DELIVERED -> RadioColors.ok
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
+                        Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = receiptColor(r.status))
                     }
                     if (Chat.canResend(r)) {
                         TextButton(onClick = { actions.onResend(r) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
@@ -452,6 +458,14 @@ private fun Bubble(
     }
 }
 
+/** The status line's colour, readable on the bubble behind it. */
+@Composable
+internal fun receiptColor(status: TransferStatus): Color = when (status) {
+    TransferStatus.DELIVERED -> MaterialTheme.colorScheme.onPrimaryContainer
+    TransferStatus.FAILED -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
 @Composable
 private fun BubbleBody(r: TransferRecord, live: TransferCard?, historyActions: HistoryActions) {
     val arriving = r.direction == Direction.INCOMING && (r.status == TransferStatus.RECEIVING || r.status == TransferStatus.INCOMPLETE)
@@ -474,8 +488,10 @@ private fun BubbleBody(r: TransferRecord, live: TransferCard?, historyActions: H
     val bytes = r.payload
     when {
         r.contentType == ContentType.TEXT -> Text(r.text.orEmpty(), style = MaterialTheme.typography.bodyLarge)
-        r.contentType?.isImage == true && bytes != null ->
-            PayloadImage(displayImageBytes(r.contentType, bytes), tr("Picture"), Modifier.widthIn(max = 260.dp).heightIn(max = 260.dp))
+        r.contentType?.isImage == true && bytes != null -> {
+            val image = remember(r.id, r.payload?.size) { displayImageBytes(r.contentType, bytes) }
+            PayloadImage(image, tr("Picture"), Modifier.widthIn(max = 260.dp).heightIn(max = 260.dp), enlarge = true)
+        }
         r.contentType == ContentType.VOICE && bytes != null -> Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { historyActions.onPlayVoice(r) }) { Icon(Icons.Filled.PlayArrow, contentDescription = tr("Play")) }
             Text(tr("Voice note %d s", Chat.voiceSeconds(r)), style = MaterialTheme.typography.bodyLarge)
@@ -561,7 +577,9 @@ private fun TextComposer(
     }
     Row(verticalAlignment = Alignment.Bottom) {
         var attach by remember { mutableStateOf(false) }
-        Box {
+        // As high as a one-line field, so the buttons stay centred on it with larger text and at the bottom of a taller one.
+        val line = with(LocalDensity.current) { max(56.dp, MaterialTheme.typography.bodyLarge.lineHeight.toDp() + 32.dp) }
+        Box(Modifier.height(line), contentAlignment = Alignment.Center) {
             IconButton(onClick = { attach = true }) { Icon(Icons.Filled.Add, contentDescription = tr("Attach")) }
             DropdownMenu(expanded = attach, onDismissRequest = { attach = false }) {
                 DropdownMenuItem(
@@ -593,11 +611,13 @@ private fun TextComposer(
         )
         // With the radio off, the button queues the message so it goes out once the radio is on.
         val canSend = compose.draft.isNotBlank() && !compose.sending
-        IconButton(
-            onClick = { if (running) actions.onSendText() else queueActions.onQueueText() },
-            enabled = canSend,
-        ) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = if (running) tr("Send") else tr("Queue"))
+        Box(Modifier.height(line), contentAlignment = Alignment.Center) {
+            IconButton(
+                onClick = { if (running) actions.onSendText() else queueActions.onQueueText() },
+                enabled = canSend,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = if (running) tr("Send") else tr("Queue"))
+            }
         }
     }
     compose.textEstimate?.let {

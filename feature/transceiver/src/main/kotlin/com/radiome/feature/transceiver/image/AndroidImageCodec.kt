@@ -19,7 +19,7 @@ interface ImageCodec : ImageEncoder {
     suspend fun load(uri: String, maxEdge: Int = LOAD_MAX_EDGE): RasterImage
 
     companion object {
-        /** Big enough for the 320 px preset to downscale from, small enough to keep memory low. */
+        /** The largest preset ([com.radiome.core.protocol.image.MaxEdge]), and small enough to keep memory low. */
         const val LOAD_MAX_EDGE = 1024
     }
 }
