@@ -5,11 +5,18 @@ import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.FolderOverlay
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onAllNodesWithText
+import android.Manifest
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,6 +32,8 @@ import com.radiome.data.StationPosition
 import com.radiome.feature.transceiver.map.MapGeo
 import org.junit.Assert.assertNull
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -258,6 +267,42 @@ class MapScreenTest {
         shownPositions = listOf(own(), other())
         compose.waitForIdle()
         compose.onNodeWithText("Following · last fix 2 min ago").assertExists()
+    }
+
+    /** Only one of "follow me" and "follow station" is on at a time, also when "Use precise" is answered meanwhile. */
+    @Test
+    fun allowingPreciseLocationKeepsFollowingTheStationOnly() {
+        val app = shadowOf(compose.activity.application)
+        app.grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val granting = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    app.grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+                    dispatchResult(requestCode, mapOf(Manifest.permission.ACCESS_FINE_LOCATION to true))
+                }
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides granting) {
+                MapScreen(
+                    positions = listOf(own(), other()), trails = emptyMap(), hasKey = true, fingerprint = "AB12",
+                    now = now, onSendPosition = {}, onMessage = {}, onClear = {}, followed = followed, onFollow = { followed = it },
+                )
+            }
+        }
+        compose.waitForIdle()
+        fun followsMe() = mapView().overlays.filterIsInstance<MyLocationNewOverlay>().single().isFollowLocationEnabled
+        follow()
+        compose.onNodeWithText("Use precise").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Use precise").assertDoesNotExist()
+        assertEquals("K1ABC", followed)
+        assertEquals(false, followsMe())
+
+        compose.onNodeWithContentDescription("My location").performClick()
+        compose.waitForIdle()
+        assertNull(followed)
+        assertEquals(true, followsMe())
     }
 
     @Test

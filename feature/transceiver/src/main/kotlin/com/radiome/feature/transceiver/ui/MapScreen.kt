@@ -181,7 +181,8 @@ fun MapScreen(
         locationAllowed = MapLocation.granted(context)
         preciseLocation = MapLocation.precise(context)
         locationServicesOn = MapLocation.servicesOn(context)
-        if (granted.values.any { it }) followRequested = true
+        // "Allow" and "Use precise" can be tapped while a station is followed; only one of the two may move the map.
+        if (granted.values.any { it } && followed == null) followRequested = true
     }
     val askLocation: () -> Unit = {
         PermissionPrompts.markAsked(context, MapLocation.PERMISSIONS.toList())
