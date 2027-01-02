@@ -453,13 +453,13 @@ private fun LocationCard(
             help = if (settings.beaconIntervalMin == 0) {
                 tr("Off: your position goes out only when you tap Send position on the map.")
             } else {
-                tr("While the radio is on. Each beacon takes a few seconds of air time.")
+                tr("While the radio is on. Each position takes about 19 s of air time at Robust, 9 s at Standard and 5 s at Fast.")
             },
         ) { v -> onChange { it.copy(beaconIntervalMin = v) } }
         RowDivider()
         ChoiceRow(
             tr("Beacon speed"), ModemProfile.entries, settings.beaconProfile, ::profileLabel,
-            help = tr("Positions are tiny, so Robust costs little and reaches furthest."),
+            help = tr("Robust reaches furthest but takes the most air time."),
         ) { v -> onChange { it.copy(beaconProfile = v) } }
         RowDivider()
         HelpText(tr("Map tiles download over the internet and stay on the phone for offline use. Manage them in Map, Offline maps."))
@@ -621,20 +621,17 @@ private fun MessagesCard(
             draft = ""
             focus.clearFocus()
         }
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it.take(RadioSettings.MAX_QUICK_LENGTH) },
-                label = { Text(if (full) tr("List is full") else tr("New quick message")) },
-                enabled = !full,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { add() }),
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            FilledTonalButton(onClick = ::add, enabled = draft.isNotBlank() && !full) { Text(tr("Add")) }
-        }
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { draft = it.take(RadioSettings.MAX_QUICK_LENGTH) },
+            label = { Text(if (full) tr("List is full") else tr("New quick message")) },
+            enabled = !full,
+            singleLine = true,
+            trailingIcon = { TextButton(onClick = ::add, enabled = draft.isNotBlank() && !full) { Text(tr("Add")) } },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { add() }),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
         if (settings.quickMessages != RadioSettings.DEFAULT_QUICK_MESSAGES) {
             TextButton(
                 onClick = { onChange { it.copy(quickMessages = RadioSettings.DEFAULT_QUICK_MESSAGES) } },

@@ -1,7 +1,29 @@
 package com.radiome.feature.transceiver.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -11,6 +33,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +41,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.radiome.core.audio.RouteMode
+import com.radiome.core.protocol.image.ProgressiveImage
 import com.radiome.core.protocol.link.Direction
 import com.radiome.core.protocol.link.LinkState
 import com.radiome.core.protocol.payload.ContentType
@@ -27,7 +51,7 @@ import com.radiome.data.TransferRecord
 import com.radiome.data.TransferStatus
 import com.radiome.feature.transceiver.ChatThread
 import com.radiome.feature.transceiver.ComposeUi
-import com.radiome.feature.transceiver.HeardStation
+import com.radiome.feature.transceiver.ImageDraftUi
 import com.radiome.feature.transceiver.InputLevel
 import com.radiome.feature.transceiver.LinkTestUi
 import com.radiome.feature.transceiver.QueuedItem
@@ -35,12 +59,14 @@ import com.radiome.feature.transceiver.RadioUi
 import com.radiome.feature.transceiver.TransferCard
 import com.radiome.feature.transceiver.link.RouteInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
@@ -109,13 +135,19 @@ class ScreensRedesignTest {
     }
 
     @Composable
-    private fun Radio(radio: RadioUi, compose: ComposeUi = ComposeUi(), queue: List<QueuedItem> = emptyList(), onStart: () -> Unit = noop) {
+    private fun Radio(
+        radio: RadioUi,
+        compose: ComposeUi = ComposeUi(),
+        queue: List<QueuedItem> = emptyList(),
+        onStart: () -> Unit = noop,
+        onTo: (String) -> Unit = {},
+    ) {
         RadioScreen(
             radio = radio, compose = compose, restartPending = radio.running, onStart = onStart, onStop = noop, onRestart = noop,
             onTestTone = noop, onDraftChange = {}, onProfileChange = {}, onSendText = noop, onPickImage = noop, onImagePreset = {},
             onClearImage = noop, onSendImage = noop, onRequestCorrections = {}, onCancel = {}, linkTest = LinkTestUi(),
-            heard = listOf(HeardStation("K1ABC", now - 60_000, 9.0)), quickMessages = listOf("Copy that", "On my way"),
-            onLinkTest = noop, onApplyLinkTest = noop, onDismissLinkTest = noop, onToChange = {}, onQuickMessage = {}, queue = queue,
+            known = listOf("K1ABC", "#TEAM1"), quickMessages = listOf("Copy that", "On my way"),
+            onLinkTest = noop, onApplyLinkTest = noop, onDismissLinkTest = noop, onToChange = onTo, onQuickMessage = {}, queue = queue,
             queueActions = queueActions, fileActions = fileActions, voiceActions = voiceActions, waterfall = null,
         )
     }
@@ -144,6 +176,42 @@ class ScreensRedesignTest {
         snap("radio_2_running")
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Queue (1)"))
         snap("radio_3_send_and_queue")
+    }
+
+    @Test
+    fun radioSuggestsCallsignsAndClearsTheRecipient() {
+        var to by mutableStateOf("")
+        show { Radio(RadioUi(), ComposeUi(to = to), onTo = { to = it }) }
+        compose.onNodeWithContentDescription("Clear recipient").assertDoesNotExist()
+        compose.onNodeWithText("#TEAM1").assertExists()
+        compose.onNodeWithText("K1ABC").performClick()
+        compose.waitForIdle()
+        assertEquals("K1ABC", to)
+        compose.onNodeWithContentDescription("Clear recipient").performClick()
+        compose.waitForIdle()
+        assertEquals("", to)
+    }
+
+    @Test
+    fun aPreviewFirstDraftShowsItsPicture() {
+        val level = ByteArrayOutputStream().also { Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val packed = ProgressiveImage.pack(listOf(level.toByteArray(), level.toByteArray()))
+        show { Radio(RadioUi(), ComposeUi(image = ImageDraftUi(bytes = packed, width = 40, height = 30, sizeBytes = packed.size))) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("Image preview as it will be sent"))
+        compose.onNodeWithContentDescription("Image preview as it will be sent").assertExists()
+        compose.onNodeWithText("Image could not be decoded").assertDoesNotExist()
+    }
+
+    @Test
+    fun aLargePictureDraftWarns() {
+        var size by mutableStateOf(8 * 1024)
+        show { Radio(RadioUi(), ComposeUi(image = ImageDraftUi(bytes = byteArrayOf(1), width = 640, height = 480, sizeBytes = size))) }
+        val warning = "This is a large picture for a radio link. Make sure the channel is free for that long."
+        compose.onNodeWithText(warning).assertDoesNotExist()
+        size = 8 * 1024 + 1
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(warning))
+        compose.onNodeWithText(warning).assertExists()
     }
 
     @Test
@@ -188,6 +256,111 @@ class ScreensRedesignTest {
         compose.onNodeWithText("K1ABC").performClick()
         compose.waitForIdle()
         snap("chat_2_conversation")
+    }
+
+    @Composable
+    private fun Chat(
+        records: List<TransferRecord> = this.records,
+        openPeer: String? = null,
+        draft: String = "",
+        history: HistoryActions = historyActions,
+        known: List<String> = emptyList(),
+    ) {
+        ChatScreen(
+            threads = listOf(ChatThread(null, null, 0)), groups = emptyList(), records = records, transfers = emptyList(),
+            queue = emptyList(), compose = ComposeUi(draft = draft), running = true, quickMessages = emptyList(), now = now,
+            actions = chatActions, queueActions = queueActions, fileActions = fileActions, voiceActions = voiceActions,
+            historyActions = history, openPeer = openPeer, known = known,
+        )
+    }
+
+    private fun smallPicture(): TransferRecord {
+        val out = ByteArrayOutputStream()
+        Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out)
+        return record(9, Direction.INCOMING, TransferStatus.COMPLETE, "").copy(contentType = ContentType.IMAGE_WEBP, payload = out.toByteArray())
+    }
+
+    @Test
+    fun aChatPictureIsEnlargedOpensOnTapAndKeepsItsMenu() {
+        val opened = mutableListOf<Long>()
+        val history = HistoryActions({}, {}, {}, {}, {}, {}, onOpenImage = { opened += it.id })
+        show { Chat(listOf(smallPicture()), openPeer = "K1ABC", history = history) }
+        val picture = compose.onNodeWithContentDescription("Picture", useUnmergedTree = true)
+        picture.assertWidthIsEqualTo(260.dp)
+        picture.assertHeightIsEqualTo(195.dp)
+        picture.performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(9L), opened)
+        picture.performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Save to gallery").assertExists()
+        assertEquals(listOf(9L), opened)
+    }
+
+    @Test
+    fun chatListFieldsShareOneWidthAndSuggestOnlyStations() {
+        var fontScale by mutableStateOf(1f)
+        show {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                Chat(known = listOf("K1ABC", "#TEAM1"))
+            }
+        }
+        fun width(label: String) = compose.onNodeWithText(label).getBoundsInRoot().let { it.right - it.left }
+        assertEquals(width("New chat with (callsign)"), width("Group name"))
+        fontScale = 1.3f
+        compose.waitForIdle()
+        assertEquals(width("New chat with (callsign)"), width("Group name"))
+        compose.onNodeWithText("#TEAM1").assertDoesNotExist()
+        compose.onNodeWithText("K1ABC").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Open").assertIsEnabled()
+    }
+
+    @Test
+    fun attachAndSendAreCentredOnTheMessageField() {
+        show { Chat(openPeer = "K1ABC", draft = "hi") }
+        fun centre(node: SemanticsNodeInteraction) = node.getBoundsInRoot().let { (it.top + it.bottom) / 2 }
+        val field = centre(compose.onNode(hasSetTextAction()))
+        assertEquals(field.value, centre(compose.onNodeWithContentDescription("Attach")).value, 1f)
+        assertEquals(field.value, centre(compose.onNodeWithContentDescription("Send")).value, 1f)
+    }
+
+    @Test
+    fun aShortChatStartsAtTheTopInOrderAndTheNewestStaysInViewWhenTheHeightShrinks() {
+        var height by mutableStateOf(800.dp)
+        var shown by mutableStateOf(listOf(record(1, Direction.INCOMING, TransferStatus.COMPLETE, "newer"), record(2, Direction.INCOMING, TransferStatus.COMPLETE, "older")))
+        show { Box(Modifier.height(height)) { Chat(shown, openPeer = "K1ABC") } }
+        val older = compose.onNodeWithText("older").getBoundsInRoot()
+        val newer = compose.onNodeWithText("newer").getBoundsInRoot()
+        assertTrue("older above newer", older.bottom <= newer.top)
+        assertTrue("starts at the top", older.top < 150.dp)
+
+        shown = shown + (3L..20L).map { record(it, Direction.INCOMING, TransferStatus.COMPLETE, "message $it") }
+        compose.waitForIdle()
+        compose.onNodeWithText("newer").assertIsDisplayed()
+        height = 450.dp
+        compose.waitForIdle()
+        compose.onNodeWithText("newer").assertIsDisplayed()
+    }
+
+    @Test
+    fun deliveryColoursCanBeReadOnTheBubble() {
+        var dark by mutableStateOf(false)
+        var pairs = emptyList<Pair<Color, Color>>()
+        compose.setContent {
+            RadioMeTheme(darkTheme = dark, dynamicColor = false) {
+                val bubble = MaterialTheme.colorScheme.primaryContainer
+                pairs = listOf(receiptColor(TransferStatus.DELIVERED) to bubble, receiptColor(TransferStatus.FAILED) to bubble)
+            }
+        }
+        for (theme in listOf(false, true)) {
+            dark = theme
+            compose.waitForIdle()
+            pairs.forEach { (text, background) ->
+                val (low, high) = listOf(text.luminance(), background.luminance()).sorted()
+                assertTrue("dark=$theme contrast ${(high + 0.05f) / (low + 0.05f)}", (high + 0.05f) / (low + 0.05f) >= 4.5f)
+            }
+        }
     }
 
     @Test

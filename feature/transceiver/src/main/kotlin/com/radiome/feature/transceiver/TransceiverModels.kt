@@ -7,6 +7,7 @@ import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.dsp.modem.RxState
 import com.radiome.core.protocol.arq.ReceiverPhase
 import com.radiome.core.protocol.arq.SenderPhase
+import com.radiome.core.protocol.crypto.SecureEnvelope
 import com.radiome.core.protocol.image.ImagePreset
 import com.radiome.core.protocol.image.ImagePreview
 import com.radiome.core.protocol.link.LinkRecommendation
@@ -122,6 +123,8 @@ data class ImageDraftUi(
     val busy: Boolean = false,
     val error: String? = null,
 ) {
+    val large: Boolean get() = sizeBytes > com.radiome.core.protocol.payload.Files.WARN_BYTES
+
     override fun equals(other: Any?): Boolean = other is ImageDraftUi && width == other.width && height == other.height &&
         sizeBytes == other.sizeBytes && airtimeMs == other.airtimeMs && preset == other.preset && busy == other.busy &&
         error == other.error && bytes.contentEquals(other.bytes)
@@ -255,6 +258,15 @@ object Presenters {
             ackedBy = t.ackedBy,
             preview = t.preview?.takeIf { t.direction == Direction.INCOMING && !finished },
         )
+    }
+
+    /**
+     * Null when [bytes] of data fit one transfer, otherwise the notice for the user. A sealed envelope carries less
+     * than a plain payload.
+     */
+    fun tooLarge(bytes: Int, encrypt: Boolean): String? {
+        val limit = if (encrypt) SecureEnvelope.MAX_DATA_BYTES else Payload.MAX_BYTES
+        return if (bytes <= limit) null else tr("Too large to send: the limit is %s.", formatBytes(limit))
     }
 
     /** Size and air time of a text message as it will go out (DEFLATE applied only when it helps). */

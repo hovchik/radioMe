@@ -281,6 +281,8 @@ class ScheduledSender(
         if (options.encrypt && keys.key.value == null) {
             return tr("Did not send scheduled \"%s\": encryption is on but no group key is set.", m.label)
         }
+        // Encryption may have been turned on since it was scheduled, which lowers the limit.
+        Presenters.tooLarge(payload.bytes.size, options.encrypt)?.let { return it }
         val sid = try {
             client.send(payload, options)
         } catch (e: IllegalStateException) {

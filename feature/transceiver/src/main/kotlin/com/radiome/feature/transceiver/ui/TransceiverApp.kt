@@ -9,6 +9,13 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -31,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -58,6 +66,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 /** Whole app UI: radio dashboard and composer, history, settings. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransceiverApp(
     viewModel: TransceiverViewModel = hiltViewModel(),
@@ -71,7 +80,7 @@ fun TransceiverApp(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val restartPending by viewModel.restartPending.collectAsStateWithLifecycle()
     val linkTest by viewModel.linkTest.collectAsStateWithLifecycle()
-    val heard by viewModel.heardStations.collectAsStateWithLifecycle()
+    val known by viewModel.knownStations.collectAsStateWithLifecycle()
     val positions by viewModel.positions.collectAsStateWithLifecycle()
     val trails by viewModel.trails.collectAsStateWithLifecycle()
     val groupKey by viewModel.groupKey.collectAsStateWithLifecycle()
@@ -88,6 +97,9 @@ fun TransceiverApp(
     }
     var tab by rememberSaveable { mutableStateOf(Tab.RADIO) }
     var chatToOpen by remember { mutableStateOf<String?>(null) }
+    // The station the map keeps centred on, and the picture open full screen. Both live above the tabs.
+    var followed by rememberSaveable { mutableStateOf<String?>(null) }
+    var openImage by rememberSaveable { mutableStateOf<Long?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -246,6 +258,7 @@ fun TransceiverApp(
         },
         onCancelScheduled = viewModel::cancelScheduled,
         onSendScheduledNow = viewModel::sendScheduledNow,
+        onOpenImage = { openImage = it.id },
     )
 
     val pickImage = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
@@ -270,7 +283,6 @@ fun TransceiverApp(
 
     LargeText(settings.largeText) {
         Scaffold(
-            snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 NavigationBar {
                     Tab.entries.forEach { t ->
@@ -284,115 +296,126 @@ fun TransceiverApp(
                 }
             },
         ) { padding ->
-            val modifier = Modifier.padding(padding)
-            when (tab) {
-                Tab.RADIO -> RadioScreen(
-                    radio = radio,
-                    compose = compose,
-                    restartPending = restartPending,
-                    onStart = startListening,
-                    onStop = viewModel::stopListening,
-                    onRestart = viewModel::restartLink,
-                    onTestTone = { viewModel.testTone() },
-                    onDraftChange = viewModel::onDraftChange,
-                    onProfileChange = { viewModel.onProfileChange(it) },
-                    onSendText = viewModel::sendText,
-                    onPickImage = pickImage,
-                    onImagePreset = viewModel::onImagePresetChange,
-                    onClearImage = viewModel::clearImage,
-                    onSendImage = viewModel::sendImage,
-                    onRequestCorrections = { viewModel.requestCorrections(it) },
-                    onCancel = { viewModel.cancel(it) },
-                    linkTest = linkTest,
-                    heard = heard,
-                    quickMessages = settings.quickMessages,
-                    onLinkTest = { viewModel.startLinkTest() },
-                    onApplyLinkTest = viewModel::applyLinkTestRecommendation,
-                    onDismissLinkTest = viewModel::dismissLinkTest,
-                    onToChange = viewModel::onToChange,
-                    onQuickMessage = viewModel::sendQuickMessage,
-                    queue = queue,
-                    queueActions = queueActions,
-                    fileActions = fileActions,
-                    voiceActions = voiceActions,
-                    waterfall = if (settings.showWaterfall) viewModel.waterfall else null,
-                    modifier = modifier,
-                )
-                Tab.CHAT -> ChatScreen(
-                    threads = chatThreads,
-                    groups = settings.groups,
-                    records = history,
-                    transfers = radio.transfers,
-                    queue = queue,
-                    compose = compose,
-                    running = radio.running,
-                    quickMessages = settings.quickMessages,
-                    now = now,
-                    actions = chatActions,
-                    queueActions = queueActions,
-                    fileActions = fileActions,
-                    voiceActions = voiceActions,
-                    historyActions = historyActions,
-                    modifier = modifier,
-                    openPeer = chatToOpen,
-                    onOpenPeerHandled = { chatToOpen = null },
-                )
-                Tab.MAP -> MapScreen(
-                    positions = positions,
-                    trails = trails,
-                    hasKey = groupKey != null,
-                    fingerprint = groupKey?.fingerprint,
-                    now = now,
-                    send = SendPositionUi(
-                        radioOn = radio.running,
-                        sending = positionSending || sendWhenRunning,
-                        autoEveryMin = settings.beaconIntervalMin,
-                    ),
-                    onSendPosition = {
-                        when {
-                            groupKey == null -> tab = Tab.SETTINGS
-                            !radio.running -> {
-                                sendWhenRunning = true
-                                startListening()
-                            }
-                            else -> sendPosition()
-                        }
-                    },
-                    onMessage = { callsign ->
-                        chatToOpen = callsign
-                        tab = Tab.CHAT
-                    },
-                    onClear = { viewModel.clearPositions() },
-                    modifier = modifier,
-                )
-                Tab.HISTORY -> HistoryScreen(
-                    items = history,
-                    actions = historyActions,
-                    modifier = modifier,
-                    scheduled = scheduled,
-                    resent = resent,
-                    running = radio.running,
-                    now = now,
-                )
-                Tab.SETTINGS -> SettingsScreen(
-                    settings = settings,
-                    onChange = viewModel::updateSettings,
-                    onBeforeRevokeMicrophone = viewModel::stopListening,
-                    groupKeyFingerprint = groupKey?.fingerprint,
-                    keyBusy = keyBusy,
-                    onSetPassphrase = viewModel::setGroupPassphrase,
-                    onClearKey = { viewModel.clearGroupKey() },
-                    modifier = modifier,
-                    radio = SettingsRadioStatus(
-                        running = radio.running,
-                        route = radio.route,
+            // The one place that makes room for the tab bar and the keyboard; no tab adds its own.
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+                val modifier = Modifier
+                when (tab) {
+                    Tab.RADIO -> RadioScreen(
+                        radio = radio,
+                        compose = compose,
                         restartPending = restartPending,
-                        pttDevice = pttDevice,
-                    ),
-                    actions = SettingsActions(onRestartLink = viewModel::restartLink, onTestTone = { viewModel.testTone() }, onAutoSpeed = viewModel::onAutoSpeed),
-                )
+                        onStart = startListening,
+                        onStop = viewModel::stopListening,
+                        onRestart = viewModel::restartLink,
+                        onTestTone = { viewModel.testTone() },
+                        onDraftChange = viewModel::onDraftChange,
+                        onProfileChange = { viewModel.onProfileChange(it) },
+                        onSendText = viewModel::sendText,
+                        onPickImage = pickImage,
+                        onImagePreset = viewModel::onImagePresetChange,
+                        onClearImage = viewModel::clearImage,
+                        onSendImage = viewModel::sendImage,
+                        onRequestCorrections = { viewModel.requestCorrections(it) },
+                        onCancel = { viewModel.cancel(it) },
+                        linkTest = linkTest,
+                        known = known,
+                        quickMessages = settings.quickMessages,
+                        onLinkTest = { viewModel.startLinkTest() },
+                        onApplyLinkTest = viewModel::applyLinkTestRecommendation,
+                        onDismissLinkTest = viewModel::dismissLinkTest,
+                        onToChange = viewModel::onToChange,
+                        onQuickMessage = viewModel::sendQuickMessage,
+                        queue = queue,
+                        queueActions = queueActions,
+                        fileActions = fileActions,
+                        voiceActions = voiceActions,
+                        waterfall = if (settings.showWaterfall) viewModel.waterfall else null,
+                        modifier = modifier,
+                    )
+                    Tab.CHAT -> ChatScreen(
+                        threads = chatThreads,
+                        groups = settings.groups,
+                        records = history,
+                        transfers = radio.transfers,
+                        queue = queue,
+                        compose = compose,
+                        running = radio.running,
+                        quickMessages = settings.quickMessages,
+                        now = now,
+                        actions = chatActions,
+                        queueActions = queueActions,
+                        fileActions = fileActions,
+                        voiceActions = voiceActions,
+                        historyActions = historyActions,
+                        modifier = modifier,
+                        openPeer = chatToOpen,
+                        onOpenPeerHandled = { chatToOpen = null },
+                        known = known,
+                    )
+                    Tab.MAP -> MapScreen(
+                        positions = positions,
+                        trails = trails,
+                        hasKey = groupKey != null,
+                        fingerprint = groupKey?.fingerprint,
+                        now = now,
+                        send = SendPositionUi(
+                            radioOn = radio.running,
+                            sending = positionSending || sendWhenRunning,
+                            autoEveryMin = settings.beaconIntervalMin,
+                        ),
+                        onSendPosition = {
+                            when {
+                                groupKey == null -> tab = Tab.SETTINGS
+                                !radio.running -> {
+                                    sendWhenRunning = true
+                                    startListening()
+                                }
+                                else -> sendPosition()
+                            }
+                        },
+                        onMessage = { callsign ->
+                            chatToOpen = callsign
+                            tab = Tab.CHAT
+                        },
+                        onClear = { viewModel.clearPositions() },
+                        modifier = modifier,
+                        followed = followed,
+                        onFollow = { followed = it },
+                    )
+                    Tab.HISTORY -> HistoryScreen(
+                        items = history,
+                        actions = historyActions,
+                        modifier = modifier,
+                        scheduled = scheduled,
+                        resent = resent,
+                        running = radio.running,
+                        now = now,
+                        known = known,
+                    )
+                    Tab.SETTINGS -> SettingsScreen(
+                        settings = settings,
+                        onChange = viewModel::updateSettings,
+                        onBeforeRevokeMicrophone = viewModel::stopListening,
+                        groupKeyFingerprint = groupKey?.fingerprint,
+                        keyBusy = keyBusy,
+                        onSetPassphrase = viewModel::setGroupPassphrase,
+                        onClearKey = { viewModel.clearGroupKey() },
+                        modifier = modifier,
+                        radio = SettingsRadioStatus(
+                            running = radio.running,
+                            route = radio.route,
+                            restartPending = restartPending,
+                            pttDevice = pttDevice,
+                        ),
+                        actions = SettingsActions(onRestartLink = viewModel::restartLink, onTestTone = { viewModel.testTone() }, onAutoSpeed = viewModel::onAutoSpeed),
+                    )
+                }
+                // Above the keyboard it would cover the text being typed, so it goes to the top then.
+                SnackbarHost(snackbar, Modifier.align(if (WindowInsets.isImeVisible) Alignment.TopCenter else Alignment.BottomCenter))
             }
         }
+        // Not cleared when the id is missing: after a process restart the history is empty for a moment.
+        history.firstOrNull { it.id == openImage }?.let { ImageViewer(it, onDismiss = { openImage = null }) }
     }
 }
 

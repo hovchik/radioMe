@@ -11,6 +11,7 @@ import com.radiome.core.protocol.payload.CompressionMode
 import com.radiome.core.protocol.payload.ContentType
 import com.radiome.core.protocol.payload.Payload
 import com.radiome.feature.transceiver.settings.SettingsRepository
+import com.radiome.feature.transceiver.settings.restoredDefaults
 import com.radiome.feature.transceiver.link.PositionBeacon
 import com.radiome.feature.transceiver.link.InMemoryScheduleStore
 import com.radiome.feature.transceiver.link.Repeat
@@ -487,6 +488,109 @@ class TransceiverViewModelTest {
         assertFalse(vm.compose.value.recording.active)
     }
 
+    private suspend fun nextNotice() = withTimeout(5_000) { vm.messages.first() }
+
+    private suspend fun encryptOn() {
+        keys.setPassphrase("correct horse battery")
+        settings.update { it.copy(encryptMessages = true) }
+        waitUntil { vm.settings.value.encryptMessages }
+    }
+
+    private fun pickImage(size: Int) {
+        codec.outputSize = size
+        vm.onImagePicked("content://media/picked/big")
+        waitUntil { vm.compose.value.image?.sizeBytes == size }
+    }
+
+    @Test
+    fun anImageOverTheEnvelopeIsRefusedAndKeptWhenEncrypted() = runBlocking {
+        encryptOn()
+        client.startListening()
+        pickImage(65_536)
+        assertTrue(vm.compose.value.image!!.large)
+        for (attempt in listOf({ vm.sendImage() }, { vm.queueImage() }, { vm.scheduleDraft(0, Repeat.ONCE); Unit })) {
+            attempt()
+            assertTrue(nextNotice().startsWith("Too large"))
+            assertTrue(vm.compose.value.image != null)
+        }
+        assertTrue(client.sent.isEmpty() && vm.queue.value.isEmpty() && vm.scheduled.value.isEmpty())
+
+        pickImage(65_535)
+        vm.sendImage()
+        waitUntil { client.sent.size == 1 }
+        assertTrue(client.sent.single().second.encrypt)
+    }
+
+    @Test
+    fun aFileOverTheEnvelopeIsRefusedAndKeptWhenEncrypted() = runBlocking {
+        encryptOn()
+        client.startListening()
+        vm.attachFile("big.bin", ByteArray(65_536))
+        for (attempt in listOf({ vm.sendFile() }, { vm.queueFile() }, { vm.scheduleDraft(0, Repeat.ONCE); Unit })) {
+            attempt()
+            assertTrue(nextNotice().startsWith("Too large"))
+            assertTrue(vm.compose.value.file != null)
+        }
+        assertTrue(client.sent.isEmpty() && vm.queue.value.isEmpty() && vm.scheduled.value.isEmpty())
+
+        vm.attachFile("fits.bin", ByteArray(65_535))
+        vm.sendFile()
+        waitUntil { client.sent.size == 1 }
+    }
+
+    @Test
+    fun thePlainLimitIsThePayloadLimit() = runBlocking {
+        client.startListening()
+        pickImage(65_536)
+        vm.sendImage()
+        waitUntil { client.sent.size == 1 }
+
+        pickImage(Payload.MAX_BYTES + 1)
+        vm.sendImage()
+        assertTrue(nextNotice().startsWith("Too large"))
+        assertEquals(1, client.sent.size)
+    }
+
+    @Test
+    fun anOversizeRecordIsNotSentAgain() = runBlocking {
+        encryptOn()
+        client.startListening()
+        val big = failed(1, "x".repeat(65_536), at = 100)
+        vm.resend(big)
+        assertTrue(nextNotice().startsWith("Too large"))
+
+        history.items.value = listOf(big)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { vm.messages.collect { notices += it } }
+        vm.resendAllFailed()
+        waitUntil { notices.isNotEmpty() }
+        Thread.sleep(100)
+        collector.cancel()
+        assertTrue(notices.single().startsWith("Too large"))
+        assertTrue(client.sent.isEmpty() && vm.queue.value.isEmpty() && vm.resent.value.isEmpty())
+    }
+
+    private fun hear(callsign: String) {
+        client.events.tryEmit(LinkEvent.StationHeard(1, callsign, 10.0))
+        waitUntil { settings.settings.value.heardCallsigns.firstOrNull() == callsign }
+    }
+
+    @Test
+    fun aHeardStationIsStillKnownAfterARestart() = runBlocking {
+        hear("EK2B")
+        val again = TransceiverViewModel(client, history, settings, codec, FakePositions(), keys, beacon, voice, scheduler)
+        assertTrue(withTimeout(5_000) { again.knownStations.first { it.isNotEmpty() } }.contains("EK2B"))
+    }
+
+    @Test
+    fun theStationHeardLongestAgoIsForgottenFirst() = runBlocking {
+        settings.update { it.copy(heardCallsigns = List(12) { n -> "S$n" }) }
+        waitUntil { vm.settings.value.heardCallsigns.size == 12 }
+        client.events.tryEmit(LinkEvent.StationHeard(1, "S11", 10.0)) // already stored, heard in this session
+        hear("NEW")
+        assertEquals(listOf("NEW", "S11") + List(10) { "S$it" }, settings.settings.value.heardCallsigns)
+    }
+
     private fun failed(id: Long, text: String, at: Long, peer: String? = null) = com.radiome.data.TransferRecord(
         id, 0x100 + id.toInt(), com.radiome.core.protocol.link.Direction.OUTGOING, com.radiome.data.TransferStatus.FAILED,
         ContentType.TEXT, "", text, text.toByteArray(), 1, 0, 0, 0.0, 0, "STANDARD", at, at, peer = peer,
@@ -544,5 +648,43 @@ class TransceiverViewModelTest {
         assertEquals("later", client.sent.single().first.asText())
         assertEquals("EK2B", client.sent.single().second.station?.destination)
         waitUntil { vm.scheduled.value.isEmpty() }
+    }
+
+    /** R4.3: "Restore default settings" removes remembered callsigns, also after the next station is heard. */
+    @Test
+    fun restoringDefaultsForgetsHeardCallsigns() = runBlocking {
+        hear("EK2B")
+        vm.updateSettings { it.restoredDefaults() }
+        waitUntil { vm.settings.value.heardCallsigns.isEmpty() }
+        hear("NEW")
+        assertEquals(listOf("NEW"), settings.settings.value.heardCallsigns)
+        assertEquals(listOf("NEW"), withTimeout(5_000) { vm.knownStations.first { "NEW" in it } })
+    }
+
+    /** R4.3: the newest 12 are kept, so a station heard again counts as new, across restarts too. */
+    @Test
+    fun aStationHeardAgainCountsAsNewestAfterARestart() = runBlocking {
+        settings.update { it.copy(heardCallsigns = List(12) { n -> "S$n" }) }
+        waitUntil { vm.settings.value.heardCallsigns.size == 12 }
+        client.events.tryEmit(LinkEvent.StationHeard(1, "S11", 10.0)) // the oldest one is heard again
+        Thread.sleep(300)
+        // The app restarts: a new view model on the same settings, which has heard nothing yet.
+        val again = TransceiverViewModel(FakeClient().also { restarted = it }, history, settings, codec, FakePositions(), keys, beacon, voice, scheduler)
+        restarted.events.tryEmit(LinkEvent.StationHeard(2, "NEW", 10.0))
+        waitUntil { "NEW" in again.settings.value.heardCallsigns }
+        assertTrue("S11 was heard after S0..S10: ${again.settings.value.heardCallsigns}", "S11" in again.settings.value.heardCallsigns)
+    }
+
+    private lateinit var restarted: FakeClient
+
+    /** R4.3: deleting history and positions does not remove a heard callsign. */
+    @Test
+    fun deletingHistoryAndPositionsKeepsHeardCallsigns() = runBlocking {
+        hear("EK2B")
+        history.items.value = emptyList()
+        val positions = FakePositions()
+        val again = TransceiverViewModel(client, history, settings, codec, positions, keys, beacon, voice, scheduler)
+        again.clearPositions()
+        assertEquals(listOf("EK2B"), withTimeout(5_000) { again.knownStations.first { it.isNotEmpty() } })
     }
 }

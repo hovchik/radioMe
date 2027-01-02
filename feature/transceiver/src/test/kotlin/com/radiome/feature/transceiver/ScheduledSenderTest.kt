@@ -15,6 +15,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -127,6 +131,29 @@ class ScheduledSenderTest {
         client.startListening()
         waitUntil { client.sent.size == 1 }
         assertTrue(client.sent.single().second.encrypt)
+    }
+
+    @Test
+    fun aMessageTooLargeForTheEnvelopeNowSealedIsNotSent() = runBlocking {
+        keys.setPassphrase("correct horse battery")
+        sender.start()
+        val big = Payload(ContentType.BINARY, ByteArray(65_536), "big.bin")
+        val soon = System.currentTimeMillis()
+        sender.add("once", big, "", null, soon)
+        sender.add("hourly", big, "", null, soon + 1, Repeat.HOURLY)
+        sender.add("small", Payload.text("small"), "", null, soon + 2)
+        settings.update { it.copy(encryptMessages = true) }
+        waitUntil { settings.settings.value.encryptMessages }
+        client.startListening()
+
+        waitUntil { client.sent.size == 1 }
+        assertEquals("small", client.sent.single().first.asText())
+        assertTrue(withTimeout(2_000) { sender.notices.first() }.startsWith("Too large"))
+        waitUntil { sender.items.value.map { it.label } == listOf("hourly") }
+        // It gives the notice again each time it is due.
+        sender.sendNow(sender.items.value.single().id)
+        assertEquals(2, withTimeout(2_000) { sender.notices.take(3).toList() }.count { it.startsWith("Too large") })
+        assertEquals(1, client.sent.size)
     }
 
     @Test

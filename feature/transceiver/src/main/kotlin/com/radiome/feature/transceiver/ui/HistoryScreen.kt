@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.Add
@@ -38,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import com.radiome.feature.transceiver.History
 import com.radiome.feature.transceiver.HistoryFilter
@@ -89,6 +91,7 @@ class HistoryActions(
     val onSchedulePosition: (at: Long, repeat: Repeat) -> Unit = { _, _ -> },
     val onCancelScheduled: (Long) -> Unit = {},
     val onSendScheduledNow: (Long) -> Unit = {},
+    val onOpenImage: (TransferRecord) -> Unit = {},
 )
 
 @Composable
@@ -100,6 +103,7 @@ fun HistoryScreen(
     resent: Set<Long> = emptySet(),
     running: Boolean = false,
     now: Long = System.currentTimeMillis(),
+    known: List<String> = emptyList(),
 ) {
     var filter by rememberSaveable { mutableStateOf(HistoryFilter.ALL) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -122,6 +126,7 @@ fun HistoryScreen(
                 newSchedule = false
                 actions.onSchedulePosition(at, repeat)
             },
+            known = known,
         )
     }
     if (confirmDeleteFailed) {
@@ -337,8 +342,14 @@ private fun HistoryRow(r: TransferRecord, actions: HistoryActions, resent: Boole
             Column(Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 when {
                     r.contentType == ContentType.TEXT && r.text != null -> Text(r.text!!, style = MaterialTheme.typography.bodyLarge)
-                    r.contentType?.isImage == true && r.payload != null ->
-                        PayloadImage(displayImageBytes(r.contentType, r.payload!!), "Image ${r.name}", Modifier.fillMaxWidth().heightIn(max = 240.dp))
+                    r.contentType?.isImage == true && r.payload != null -> {
+                        val image = remember(r.id, r.payload?.size) { displayImageBytes(r.contentType, r.payload!!) }
+                        PayloadImage(
+                            image, "Image ${r.name}",
+                            Modifier.fillMaxWidth().heightIn(max = 240.dp)
+                                .clickable(onClickLabel = tr("Open picture"), role = Role.Button) { actions.onOpenImage(r) },
+                        )
+                    }
                     r.contentType == ContentType.BINARY && r.payload != null ->
                         AttachmentTile(RadioIcons.file, r.name.ifBlank { tr("without name") }, Presenters.formatBytes(r.payload!!.size)) {}
                     r.contentType == ContentType.VOICE && r.payload != null -> {

@@ -1,5 +1,7 @@
 package com.radiome.feature.transceiver
 
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.radiome.core.audio.RoutePreference
 import com.radiome.core.dsp.modem.ModemProfile
 import com.radiome.core.protocol.image.MaxEdge
@@ -68,8 +70,10 @@ class SettingsTest {
                 callsign = "ek1a/p", quickMessages = listOf("Copy", " ", "At the hut"), imageProgressive = false,
                 showWaterfall = false, largeText = true, haptics = false,
                 groups = listOf("team1", "#", "#TEAM1", "Hike"),
+                heardCallsigns = listOf("ek2b", "", "EK2B") + List(20) { n -> "N$n" },
             )
         }
+        assertEquals(listOf("EK2B") + List(11) { "N$it" }, saved.heardCallsigns)
         assertEquals("EK1A/P", saved.callsign)
         assertEquals(listOf("Copy", "At the hut"), saved.quickMessages)
         assertEquals(listOf("#TEAM1", "#HIKE"), saved.groups)
@@ -82,6 +86,15 @@ class SettingsTest {
         // Back to "profile default" survives the round trip as null, not 0.
         assertNull(repo.update { it.copy(parityPercent = null) }.parityPercent)
         assertNull(repo.load().parityPercent)
+        scope.cancel()
+    }
+
+    @Test
+    fun anImageSizeThisVersionDoesNotKnowFallsBackToTheDefault() = runBlocking {
+        val store = MemoryPreferences()
+        store.edit { it[stringPreferencesKey("image_max_edge")] = "PX_4096" }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        assertEquals(MaxEdge.PX_240, SettingsRepository(store, scope).load().imageMaxEdge)
         scope.cancel()
     }
 

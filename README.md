@@ -20,6 +20,12 @@ The air protocol (frame layout, tone tables, FEC parameters) is in [docs/PROTOCO
 ## Features
 
 * Text, images (with an early preview that sharpens as chunks arrive) and one-tap quick messages.
+* Picture sizes of 128, 240 (default), 320, 480, 640 and 1024 px. A tap opens a picture full screen, with two-finger
+  zoom.
+* Follow one station on the map: it stays centred as new positions arrive, and its trail is shown.
+* Callsign fields suggest stations you have heard, written to or seen on the map. Of the stations only heard, the
+  newest 12 are remembered; one is forgotten when 12 newer stations have been heard, or with "Restore default
+  settings". Deleting history and positions does not remove it.
 * Station callsign on every burst; messages to one station or to all, with confirmations by callsign.
 * Two-phone link test that measures each profile and suggests profile and parity.
 * End-to-end encrypted GPS position beacons (AES-256-GCM, pre-shared group key) shown on an OpenStreetMap map: callsign labels, markers that fade as fixes age, 6-hour trails, distance and bearing from you, a live "my location" dot, and offline map files (MBTiles, GEMF, SQLite, ZIP) with tile downloads that can be turned off

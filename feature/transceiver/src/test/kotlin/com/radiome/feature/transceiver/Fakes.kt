@@ -99,6 +99,8 @@ class FakeHistory : TransferHistory {
 /** "Encodes" to a byte count that grows with pixels and quality, like a real codec would. */
 class FakeCodec(private val width: Int = 640, private val height: Int = 480) : ImageCodec {
     var encodes = 0
+    /** When set, every encode returns this many bytes: the normal output cannot reach the size limits. */
+    var outputSize: Int? = null
     /** When set, load() waits for it, to simulate a slow decode. */
     var gate: CompletableDeferred<Unit>? = null
 
@@ -109,7 +111,7 @@ class FakeCodec(private val width: Int = 640, private val height: Int = 480) : I
 
     override fun encodeWebp(image: RasterImage, quality: Int): ByteArray {
         encodes++
-        return ByteArray(maxOf(16, image.width * image.height * quality / 1000)) { 7 }
+        return ByteArray(outputSize ?: maxOf(16, image.width * image.height * quality / 1000)) { 7 }
     }
 }
 

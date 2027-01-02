@@ -1,5 +1,6 @@
 package com.radiome.feature.transceiver.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.radiome.feature.transceiver.Chat
 import com.radiome.feature.transceiver.settings.Health
 
 // The visual language of the Settings screen, for every other tab: a status card on top whose colour says how
@@ -206,6 +210,22 @@ fun AttachmentTile(icon: ImageVector, title: String, detail: String, modifier: M
             }
             trailing()
         }
+    }
+}
+
+/**
+ * Known callsigns matching what is [typed] in a To field; a tap fills it. Goes above the field, where the keyboard
+ * does not hide it, and keeps its height so the field does not jump as matches change.
+ */
+@Composable
+fun CallsignSuggestions(known: List<String>, typed: String, onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+    if (known.isEmpty()) return
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Chat.suggestions(known, typed).forEach { name -> SuggestionChip(onClick = { onPick(name) }, label = { Text(name) }) }
     }
 }
 

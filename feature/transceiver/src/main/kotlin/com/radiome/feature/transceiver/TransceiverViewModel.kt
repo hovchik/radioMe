@@ -9,6 +9,7 @@ import com.radiome.core.protocol.image.ImagePreset
 import com.radiome.core.protocol.image.PreparedImage
 import com.radiome.core.protocol.image.RasterImage
 import com.radiome.core.protocol.link.AdaptiveRate
+import com.radiome.core.protocol.link.Callsign
 import com.radiome.core.protocol.link.Direction
 import com.radiome.core.protocol.link.Group
 import com.radiome.core.protocol.link.LinkEvent
@@ -18,7 +19,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import com.radiome.core.protocol.payload.CompressionMode
 import com.radiome.core.protocol.payload.ContentType
-import com.radiome.core.protocol.crypto.SecureEnvelope
 import com.radiome.core.protocol.payload.Files
 import com.radiome.core.protocol.session.SessionHeader
 import com.radiome.feature.transceiver.share.HistoryExport
@@ -166,9 +166,11 @@ class TransceiverViewModel @Inject constructor(
     fun resend(r: TransferRecord) {
         val payload = resendPayload(r) ?: return
         if (!encryptionReady()) return
+        val options = resendOptions(r)
+        if (!fitsOnAir(payload.bytes.size, options.encrypt)) return
         viewModelScope.launch {
             warnIfMuted()
-            if (dispatch(payload, resendOptions(r)) == null) {
+            if (dispatch(payload, options) == null) {
                 _messages.trySend(tr("Turn the radio on first."))
             } else {
                 _resent.update { it + r.id }
@@ -204,14 +206,25 @@ class TransceiverViewModel @Inject constructor(
         }
         if (!encryptionReady()) return@launch
         val auto = _compose.value.auto
+        val queued = mutableListOf<Long>()
+        var tooLarge: String? = null
         for (r in failed) {
             val payload = resendPayload(r) ?: continue
-            _queue.update { it + QueuedItem(++queueIds, History.label(r), payload, resendOptions(r), auto) }
+            val options = resendOptions(r)
+            val refusal = Presenters.tooLarge(payload.bytes.size, options.encrypt)
+            if (refusal != null) {
+                tooLarge = refusal
+                continue
+            }
+            _queue.update { it + QueuedItem(++queueIds, History.label(r), payload, options, auto) }
+            queued += r.id
         }
-        _resent.update { it + failed.map { r -> r.id } }
+        tooLarge?.let { _messages.trySend(it) }
+        if (queued.isEmpty()) return@launch
+        _resent.update { it + queued }
         _messages.trySend(
-            if (client.running.value) tr("%d failed messages are going out again, one after another.", failed.size)
-            else tr("%d failed messages queued. They go out when the radio is on.", failed.size),
+            if (client.running.value) tr("%d failed messages are going out again, one after another.", queued.size)
+            else tr("%d failed messages queued. They go out when the radio is on.", queued.size),
         )
     }
 
@@ -240,9 +253,10 @@ class TransceiverViewModel @Inject constructor(
             note != null -> tr("Voice note %d s", seconds(note.durationMs())) to note.toPayload()
             c.image != null && image != null && !c.image.busy ->
                 "Image ${image.width}x${image.height}, ${Presenters.formatBytes(image.sizeBytes)}" to image.payload
-            c.image == null && c.draft.isNotBlank() && fitsOnAir(c.draft) -> c.draft.take(40) to Payload.text(c.draft)
+            c.image == null && c.draft.isNotBlank() -> c.draft.take(40) to Payload.text(c.draft)
             else -> return
         }
+        if (!fitsOnAir(payload.bytes.size)) return
         when {
             file != null -> clearFile()
             note != null -> clearVoice()
@@ -255,7 +269,7 @@ class TransceiverViewModel @Inject constructor(
 
     /** A text written in the History tab's schedule dialog. */
     fun scheduleText(text: String, to: String, at: Long, repeat: Repeat) {
-        if (text.isBlank() || !encryptionReady() || !fitsOnAir(text)) return
+        if (text.isBlank() || !encryptionReady() || !fitsOnAir(utf8Size(text))) return
         val c = _compose.value
         scheduler.add(text.take(40), Payload.text(text), to, if (c.auto) null else c.profile, at, repeat)
         _messages.trySend(scheduledNotice(at, repeat))
@@ -355,7 +369,7 @@ class TransceiverViewModel @Inject constructor(
 
     fun queueText() {
         val c = _compose.value
-        if (c.draft.isBlank() || !encryptionReady() || !fitsOnAir(c.draft)) return
+        if (c.draft.isBlank() || !encryptionReady() || !fitsOnAir(utf8Size(c.draft))) return
         enqueue(c.draft.take(40), Payload.text(c.draft), settings.value.transferOptions(c.profile, c.to), c.auto)
         _compose.update { it.copy(draft = "", textEstimate = null) }
     }
@@ -363,7 +377,7 @@ class TransceiverViewModel @Inject constructor(
     fun queueImage() {
         val p = prepared ?: return
         val c = _compose.value
-        if (c.image?.busy == true || !encryptionReady()) return
+        if (c.image?.busy == true || !encryptionReady() || !fitsOnAir(p.sizeBytes)) return
         val options = settings.value.transferOptions(c.profile, c.to).copy(compression = CompressionMode.NEVER)
         enqueue("Image ${p.width}x${p.height}, ${Presenters.formatBytes(p.sizeBytes)}", p.payload, options, c.auto)
         clearImage()
@@ -446,7 +460,10 @@ class TransceiverViewModel @Inject constructor(
                 ended.update { it + e.sessionId }
                 learn(e.sessionId, failed = true)
             }
-            is LinkEvent.StationHeard -> _heard.update { Presenters.heard(it, e.callsign, clock(), e.snrDb) }
+            is LinkEvent.StationHeard -> {
+                _heard.update { Presenters.heard(it, e.callsign, clock(), e.snrDb) }
+                rememberHeard(e.callsign)
+            }
             is LinkEvent.LinkTestReported -> {
                 val ours = _linkTest.value.sessionId == e.sessionId && !e.measuredHere
                 // Somebody else's test that we measured shows too, unless our own test is still running.
@@ -467,11 +484,30 @@ class TransceiverViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Keeps the newest heard callsigns over restarts: the one just heard moves to the front. Only that one is added,
+     * so a forgotten callsign does not come back from memory. DataStore writes nothing when the order is unchanged.
+     */
+    private fun rememberHeard(callsign: String) {
+        viewModelScope.launch {
+            settingsRepository.update { s ->
+                s.copy(heardCallsigns = (listOf(callsign) + s.heardCallsigns).distinct().take(RadioSettings.MAX_HEARD))
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------------------------ map and encryption
 
     /** Latest decrypted fix per station, ours included. */
     val positions: StateFlow<List<StationPosition>> =
         positionHistory.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Every callsign and joined group a To field can suggest. */
+    val knownStations: StateFlow<List<String>> = combine(_heard, historyItems, positions, settings) { heard, records, fixes, s ->
+        // Heard now, but only while still remembered: "Restore default settings" forgets them here too.
+        val remembered = heard.filter { Callsign.normalize(it.callsign) in s.heardCallsigns }
+        Chat.knownStations(remembered, records, fixes, s.heardCallsigns, s.groups, s.callsign)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val trailTicker: Flow<Long> = flow {
         while (true) {
@@ -551,13 +587,14 @@ class TransceiverViewModel @Inject constructor(
         return true
     }
 
-    /** False (with a notice) when [text] is longer than one transfer, or one encrypted envelope, can carry. */
-    private fun fitsOnAir(text: String): Boolean {
-        val limit = if (settings.value.encryptMessages) SecureEnvelope.MAX_DATA_BYTES else Payload.MAX_BYTES
-        if (Payload.text(text).bytes.size <= limit) return true
-        _messages.trySend(tr("Too large to send: the limit is %s.", Presenters.formatBytes(limit)))
+    /** False (with a notice) when [bytes] are more than one transfer, or one encrypted envelope, can carry. */
+    private fun fitsOnAir(bytes: Int, encrypt: Boolean = settings.value.encryptMessages): Boolean {
+        val refusal = Presenters.tooLarge(bytes, encrypt) ?: return true
+        _messages.trySend(refusal)
         return false
     }
+
+    private fun utf8Size(text: String) = text.toByteArray(Charsets.UTF_8).size
 
     fun startListening() = client.startListening()
 
@@ -636,7 +673,7 @@ class TransceiverViewModel @Inject constructor(
 
     fun sendText() {
         val c = _compose.value
-        if (c.draft.isBlank() || c.sending || !encryptionReady() || !fitsOnAir(c.draft)) return
+        if (c.draft.isBlank() || c.sending || !encryptionReady() || !fitsOnAir(utf8Size(c.draft))) return
         viewModelScope.launch {
             _compose.update { it.copy(sending = true) }
             warnIfMuted()
@@ -781,7 +818,7 @@ class TransceiverViewModel @Inject constructor(
     fun sendFile() {
         val payload = filePayload() ?: return
         val c = _compose.value
-        if (c.sending || !encryptionReady()) return
+        if (c.sending || !encryptionReady() || !fitsOnAir(payload.bytes.size)) return
         viewModelScope.launch {
             _compose.update { it.copy(sending = true) }
             warnIfMuted()
@@ -794,7 +831,7 @@ class TransceiverViewModel @Inject constructor(
     fun queueFile() {
         val payload = filePayload() ?: return
         val c = _compose.value
-        if (!encryptionReady()) return
+        if (!encryptionReady() || !fitsOnAir(payload.bytes.size)) return
         enqueue("${payload.name}, ${Presenters.formatBytes(payload.bytes.size)}", payload, fileOptions(c), c.auto)
         clearFile()
     }
@@ -918,7 +955,7 @@ class TransceiverViewModel @Inject constructor(
     fun sendImage() {
         val p = prepared ?: return
         val c = _compose.value
-        if (c.sending || c.image?.busy == true || !encryptionReady()) return
+        if (c.sending || c.image?.busy == true || !encryptionReady() || !fitsOnAir(p.sizeBytes)) return
         viewModelScope.launch {
             _compose.update { it.copy(sending = true) }
             val options = settings.value.transferOptions(c.profile, c.to).copy(compression = CompressionMode.NEVER)

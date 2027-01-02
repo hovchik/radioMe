@@ -143,7 +143,7 @@ HEADER frame payload:
 | 17     | n    | Name, UTF-8, truncated to fit the frame            |
 
 Text and binary payloads are DEFLATE-compressed only when that makes them smaller. Images are resized
-(128 / 240 / 320 px long edge, area averaging), optionally converted to grayscale, and encoded as lossy WebP at
+(128 / 240 / 320 / 480 / 640 / 1024 px long edge, area averaging), optionally converted to grayscale, and encoded as lossy WebP at
 10-40% quality. The compose screen gets the exact byte size and air time before sending.
 
 ### Half-duplex ARQ
@@ -266,8 +266,8 @@ group's key, reports "not readable" and stores nothing it can't verify.
 version u8 (= 1) | lat i32 (1e-7 deg) | lon i32 (1e-7 deg) | altitude i16 m | accuracy u16 m | speed u8 (0.5 m/s) | course u8 | fix time u32 (unix s)
 ```
 
-That is 19 bytes, which seals to 63 bytes, so a beacon is one HEADER frame plus one DATA frame at P = 64 (ROBUST by default,
-about 5 s with the STATION frame). The link refuses to send a POSITION without a group key. Receivers put a fix on the map only if it
+That is 19 bytes, which seals to 63 bytes, so a beacon is one HEADER frame plus one DATA frame at P = 64 (ROBUST by default).
+With the STATION frame it takes about 19 s on air at ROBUST, 9 s at STANDARD and 5 s at FAST. The link refuses to send a POSITION without a group key. Receivers put a fix on the map only if it
 opened with the group key, came from an identified station, and is newer than that station's last fix (and not more
 than 10 minutes in the future), so replaying an old beacon cannot move anyone.
 

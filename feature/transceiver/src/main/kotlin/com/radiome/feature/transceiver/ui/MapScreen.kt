@@ -1,5 +1,6 @@
 package com.radiome.feature.transceiver.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -8,10 +9,14 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.location.Location
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Info
@@ -113,6 +118,7 @@ import org.osmdroid.views.overlay.mylocation.IMyLocationProvider
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
 import java.io.File
 import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
 
 /**
@@ -133,13 +139,16 @@ fun MapScreen(
     onMessage: (callsign: String) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
+    /** [MapGeo.key] of the station the map keeps centred on; the caller only stores what [onFollow] gives it. */
+    followed: String? = null,
+    onFollow: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     remember { configureOsmdroid(context) }
     var map by remember { mutableStateOf<MapView?>(null) }
     val layers = remember { StationLayers() }
     var centered by remember { mutableStateOf(MapCamera.saved) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable { mutableStateOf(followed) }
     var showTrails by remember { mutableStateOf(OfflineMaps.showTrails(context)) }
     var onlineTiles by remember { mutableStateOf(OfflineMaps.onlineTiles(context)) }
     var showOfflineDialog by remember { mutableStateOf(false) }
@@ -164,18 +173,23 @@ fun MapScreen(
     val me: MapGeo.LatLon? = liveFix ?: positions.firstOrNull { it.own }?.latLon()
     val selectedStation = positions.firstOrNull { MapGeo.key(it) == selected }
     val onSelect: (String?) -> Unit = { selected = it }
+    val followedStation = positions.firstOrNull { MapGeo.key(it) == followed }
+    // Picking or centring another station ends following, or the next fix would pull the map away again.
+    val lookAt: (StationPosition) -> Unit = { if (MapGeo.key(it) != followed) onFollow(null) }
 
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         locationAllowed = MapLocation.granted(context)
         preciseLocation = MapLocation.precise(context)
         locationServicesOn = MapLocation.servicesOn(context)
-        if (granted.values.any { it }) followRequested = true
+        // "Allow" and "Use precise" can be tapped while a station is followed; only one of the two may move the map.
+        if (granted.values.any { it } && followed == null) followRequested = true
     }
     val askLocation: () -> Unit = {
         PermissionPrompts.markAsked(context, MapLocation.PERMISSIONS.toList())
         locationLauncher.launch(MapLocation.PERMISSIONS)
     }
     val centerOnMe = {
+        onFollow(null)
         when {
             !locationAllowed -> askLocation()
             !locationServicesOn -> MapLocation.openLocationSettings(context)
@@ -252,6 +266,7 @@ fun MapScreen(
                             setTileSource(TileSourceFactory.MAPNIK)
                             setUseDataConnection(onlineTiles)
                             setMultiTouchControls(true)
+                            endFollowOnDrag(this) { onFollow(null) }
                             isTilesScaledToDpi = true
                             MapCamera.restore(this)
                             overlays.add(MapEventsOverlay(object : MapEventsReceiver {
@@ -277,7 +292,8 @@ fun MapScreen(
                     update = { view ->
                         // With a live fix the GPS dot is "you"; the last position you sent would be a second, older you.
                         val shown = if (liveFix != null) positions.filterNot { it.own } else positions
-                        layers.render(view, shown, if (showTrails) trails else emptyMap(), now, selected, onSelect)
+                        val drawn = if (showTrails) trails else trails.filterKeys { it == followed }
+                        layers.render(view, shown, drawn, now, selected, followed, onSelect)
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -297,6 +313,7 @@ fun MapScreen(
                 )
                 MapIconButton(MapIcons.myLocation, tr("My location"), active = myLocation?.isFollowLocationEnabled == true) { centerOnMe() }
                 MapIconButton(MapIcons.showAll, tr("Show all"), enabled = positions.isNotEmpty()) {
+                    onFollow(null)
                     myLocation?.disableFollowLocation()
                     map?.let { fit(it, positions) }
                 }
@@ -314,7 +331,18 @@ fun MapScreen(
                         p = selectedStation,
                         me = me,
                         now = now,
+                        following = followedStation === selectedStation,
+                        onFollow = {
+                            if (MapGeo.key(selectedStation) == followed) {
+                                onFollow(null)
+                            } else {
+                                followRequested = false
+                                myLocation?.disableFollowLocation()
+                                onFollow(MapGeo.key(selectedStation))
+                            }
+                        },
                         onCenter = {
+                            lookAt(selectedStation)
                             myLocation?.disableFollowLocation()
                             map?.controller?.animateTo(GeoPoint(selectedStation.position.latitude, selectedStation.position.longitude), 16.0, 600L)
                         },
@@ -326,7 +354,9 @@ fun MapScreen(
                         positions = MapGeo.sortForList(positions, me),
                         me = me,
                         now = now,
+                        followed = followed,
                         onPick = { p ->
+                            lookAt(p)
                             selected = MapGeo.key(p)
                             myLocation?.disableFollowLocation()
                             map?.controller?.animateTo(GeoPoint(p.position.latitude, p.position.longitude), 15.0, 600L)
@@ -369,6 +399,7 @@ fun MapScreen(
                 TextButton(onClick = {
                     confirmClear = false
                     selected = null
+                    onFollow(null)
                     onClear()
                 }) { Text(tr("Clear positions")) }
             },
@@ -385,9 +416,18 @@ fun MapScreen(
         }
     }
 
-    // A station that was cleared or forgotten can't stay selected.
-    LaunchedEffect(selectedStation == null) {
-        if (selectedStation == null) selected = null
+    // Each new fix of the followed station moves the map there, keeping the zoom. Not before the first framing of all
+    // stations, and posted so that it runs after it.
+    LaunchedEffect(map, followed, followedStation?.position, centered) {
+        val m = map ?: return@LaunchedEffect
+        val fix = followedStation?.position ?: return@LaunchedEffect
+        if (centered) m.post { m.controller.animateTo(GeoPoint(fix.latitude, fix.longitude)) }
+    }
+
+    // A station that was cleared or forgotten can't stay selected. An empty list is not proof: after a process restart
+    // the positions are still loading, and the restored selection has to survive that.
+    LaunchedEffect(selectedStation == null, positions.isEmpty()) {
+        if (selectedStation == null && positions.isNotEmpty()) selected = null
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -631,6 +671,7 @@ private fun StationList(
     positions: List<StationPosition>,
     me: MapGeo.LatLon?,
     now: Long,
+    followed: String?,
     onPick: (StationPosition) -> Unit,
     onClear: () -> Unit,
 ) {
@@ -662,6 +703,7 @@ private fun StationList(
                             Presenters.formatAge(MapGeo.ageMs(p, now)),
                             if (p.own) null else MapGeo.formatRange(me, p.latLon()),
                             p.position.speedMps?.takeIf { it >= 0.5 }?.let { MapGeo.formatSpeed(it) },
+                            if (MapGeo.key(p) == followed) tr("Following") else null,
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -682,11 +724,14 @@ private fun StationList(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StationDetails(
     p: StationPosition,
     me: MapGeo.LatLon?,
     now: Long,
+    following: Boolean,
+    onFollow: () -> Unit,
     onCenter: () -> Unit,
     onMessage: () -> Unit,
     onClose: () -> Unit,
@@ -722,7 +767,17 @@ private fun StationDetails(
             p.position.altitudeM?.let { tr("altitude %d m", it) },
         )
         if (motion.isNotEmpty()) Text(motion.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (following) {
+            val age = MapGeo.ageMs(p, now)
+            Text(tr("Following · last fix %s", Presenters.formatAge(age)), style = MaterialTheme.typography.labelLarge)
+            if (age >= MapGeo.FRESH_MS) {
+                Text(
+                    tr("No new position for a while. Positions arrive only when the other phone sends them. Automatic sending is turned on there, in Settings."),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!p.own && p.callsign.isNotBlank()) {
                 Button(onClick = onMessage) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -731,6 +786,7 @@ private fun StationDetails(
                 }
             }
             OutlinedButton(onClick = onCenter) { Text(tr("Center")) }
+            if (!p.own) CheckChip(following, tr("Follow"), onFollow)
         }
     }
 }
@@ -880,10 +936,11 @@ private class StationLayers {
         trailPoints: Map<String, List<MapGeo.LatLon>>,
         now: Long,
         selected: String?,
+        followed: String?,
         onSelect: (String?) -> Unit,
     ) {
         val colors = positions.map { stationColor(it, now) }
-        val signature = listOf(positions, trailPoints, colors, selected)
+        val signature = listOf(positions, trailPoints, colors, selected, followed)
         if (signature == lastSignature) return
         lastSignature = signature
 
@@ -893,12 +950,14 @@ private class StationLayers {
         val markers = ArrayList<Overlay>()
         val density = view.resources.displayMetrics.density
         val colorByKey = positions.zip(colors).associate { (p, c) -> MapGeo.key(p) to c }
-        for ((key, points) in trailPoints) {
+        // The followed station's trail is drawn last, opaque and wider than the others.
+        for ((key, points) in trailPoints.entries.sortedBy { it.key == followed }) {
             val color = colorByKey[key] ?: COLOR_STALE
             trails.add(Polyline(view).apply {
                 setPoints(points.map { GeoPoint(it.latitude, it.longitude) })
-                outlinePaint.color = (color and 0x00FFFFFF) or (0xA0 shl 24)
-                outlinePaint.strokeWidth = 4 * density
+                val stands = key == followed
+                outlinePaint.color = (color and 0x00FFFFFF) or ((if (stands) 0xFF else 0xA0) shl 24)
+                outlinePaint.strokeWidth = (if (stands) 7 else 4) * density
                 outlinePaint.strokeCap = Paint.Cap.ROUND
                 outlinePaint.strokeJoin = Paint.Join.ROUND
                 // Let taps on a trail fall through to the map, which clears the selection.
@@ -978,6 +1037,31 @@ private fun stationIcon(res: Resources, label: String, color: Int, selected: Boo
         canvas.drawText(label, cx - textWidth / 2, top + pad - text.ascent(), text)
     }
     return StationIcon(BitmapDrawable(res, bitmap), cy / height)
+}
+
+/**
+ * Calls [onDrag] when one finger drags [view] past the touch slop. A touch listener sees touches before osmdroid does;
+ * map scroll events cannot be used, because our own animateTo raises them too. A gesture that ever had a second finger
+ * is a pinch: when one finger lifts first, the other still sends one-finger moves.
+ */
+@SuppressLint("ClickableViewAccessibility") // Only watches: every touch still reaches the map.
+private fun endFollowOnDrag(view: MapView, onDrag: () -> Unit) {
+    val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+    var x = 0f
+    var y = 0f
+    var pinch = false
+    view.setOnTouchListener { _, e ->
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                x = e.x
+                y = e.y
+                pinch = false
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> pinch = true
+            MotionEvent.ACTION_MOVE -> if (!pinch && hypot(e.x - x, e.y - y) > slop) onDrag()
+        }
+        false
+    }
 }
 
 /** osmdroid's "my location" dot that also reports each fix, for distance and bearing to the other stations. */
